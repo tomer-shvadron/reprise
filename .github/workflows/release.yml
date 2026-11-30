@@ -1,14 +1,14 @@
-# Packages the desktop app on macOS (arm64 and x64) and Windows, smoke-tests each installer's app
+# Packages the desktop app on macOS (Apple silicon) and Windows, smoke-tests each installer's app
 # on the runner that built it, and on a v* tag turns the installers into a draft GitHub release.
-# A pull request packages mac-arm64 and windows-x64 only; mac-x64 runs on a push to main (same
-# paths), on a tag and on a manual dispatch, where the release needs all five installers.
+# Every trigger (pull request, push to main on the same paths, tag, dispatch) packages mac-arm64
+# and windows-x64; the release needs all three files. Intel Macs are not supported (ADR-0029).
 # docs/reference/release.md says how to cut one.
 name: Release
 
 on:
   push:
     tags: ['v*']
-    # After a merge, the full matrix runs, mac-x64 included. A tag push ignores `paths`.
+    # After a merge the same matrix runs on the merged commit: the PR run packaged a merge with an older `main`, and this is what a tag would ship. A tag push ignores `paths`.
     branches: [main]
     # One list for both triggers (an anchor), so the PR and post-merge runs never disagree on which paths count.
     paths: &desktop-paths
@@ -102,13 +102,13 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
-      # One runner failing must not hide the other two's verdicts.
+      # One runner failing must not hide the other's verdict.
       fail-fast: false
       matrix:
-        # Every arch is built natively, so the smoke runs on what it built. mac-x64 is the slowest
-        # job and rarely breaks where arm64 passes, so a pull request leaves it out; a push to main, a
-        # tag and a dispatch keep it, because the release needs its installers.
-        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"name":"mac-arm64","runner":"macos-15","flags":"--mac --arm64"},{"name":"windows-x64","runner":"windows-2025","flags":"--win --x64"}]' || '[{"name":"mac-arm64","runner":"macos-15","flags":"--mac --arm64"},{"name":"mac-x64","runner":"macos-15-intel","flags":"--mac --x64"},{"name":"windows-x64","runner":"windows-2025","flags":"--win --x64"}]') }}
+        # Every target is built natively, so the smoke runs on what it built.
+        include:
+          - { name: mac-arm64, runner: macos-15, flags: '--mac --arm64' }
+          - { name: windows-x64, runner: windows-2025, flags: '--win --x64' }
     defaults:
       run:
         shell: bash
@@ -207,14 +207,12 @@ jobs:
           expected=(
             "Reprise-${VERSION}-mac-arm64.dmg"
             "Reprise-${VERSION}-mac-arm64.zip"
-            "Reprise-${VERSION}-mac-x64.dmg"
-            "Reprise-${VERSION}-mac-x64.zip"
             "Reprise-${VERSION}-windows-x64-setup.exe"
           )
           actual=$(find . -type f -printf '%P\n' | LC_ALL=C sort)
           wanted=$(printf '%s\n' "${expected[@]}" | LC_ALL=C sort)
           if [ "$actual" != "$wanted" ]; then
-            echo "::error::the installers are not exactly the five expected"
+            echo "::error::the installers are not exactly the three expected"
             diff <(echo "$wanted") <(echo "$actual") || true
             exit 1
           fi

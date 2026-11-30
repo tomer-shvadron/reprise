@@ -31,8 +31,8 @@ mac:
   category: public.app-category.music
   identity: null
   # No arch lists: a local `pnpm desktop:build` packages the host arch only, and the release
-  # workflow names each arch with --arm64 / --x64 on its own runner. The name carries the arch
-  # because the default gives the x64 dmg none, which would leave the two dmgs ambiguous.
+  # workflow passes --arm64. The name carries the platform and arch because the release job's
+  # file list and the install notes expect `mac-arm64`.
   artifactName: ${productName}-${version}-mac-${arch}.${ext}
   target:
     - dmg
