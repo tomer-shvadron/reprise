@@ -47,5 +47,5 @@ it only matters to a local `pnpm desktop:build` on an Intel host.
 ## Related
 
 - #538, the issue.
-- [ADR-0003](0003-electron-for-desktop.md)
+- [ADR-0003](0003-desktop-only-electron.md)
 - [Phase 0 plan](../plans/phase-0-foundation.md), which promised the Intel build.
