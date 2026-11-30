@@ -8,7 +8,7 @@ name: Release
 on:
   push:
     tags: ['v*']
-    # After a merge the same matrix runs again on main. A tag push ignores `paths`.
+    # After a merge the same matrix runs on the merged commit: the PR run packaged a merge with an older `main`, and this is what a tag would ship. A tag push ignores `paths`.
     branches: [main]
     # One list for both triggers (an anchor), so the PR and post-merge runs never disagree on which paths count.
     paths: &desktop-paths
@@ -102,7 +102,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
-      # One runner failing must not hide the other two's verdicts.
+      # One runner failing must not hide the other's verdict.
       fail-fast: false
       matrix:
         # Every target is built natively, so the smoke runs on what it built.
@@ -212,7 +212,7 @@ jobs:
           actual=$(find . -type f -printf '%P\n' | LC_ALL=C sort)
           wanted=$(printf '%s\n' "${expected[@]}" | LC_ALL=C sort)
           if [ "$actual" != "$wanted" ]; then
-            echo "::error::the installers are not exactly the five expected"
+            echo "::error::the installers are not exactly the three expected"
             diff <(echo "$wanted") <(echo "$actual") || true
             exit 1
           fi
