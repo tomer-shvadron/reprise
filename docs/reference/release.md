@@ -28,7 +28,7 @@ The version comes from the tag through `scripts/release/version.ts`, which accep
 
 ## Cutting a release
 
-1. On the exact commit to be tagged, run the workflow by hand and wait for all three `package` jobs to be green: `gh workflow run release.yml --ref main`, then `gh run watch`. Check `git rev-parse origin/main` is that commit. The PR runs are path-filtered and may be weeks old.
+1. On the exact commit to be tagged, run the workflow by hand and wait for both `package` jobs to be green: `gh workflow run release.yml --ref main`, then `gh run watch`. Check `git rev-parse origin/main` is that commit. The PR runs are path-filtered and may be weeks old.
 2. Tag that commit and push the tag. Never move or reuse a tag.
 
    ```sh
