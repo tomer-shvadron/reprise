@@ -58,7 +58,7 @@ export GH_TOKEN="$(gh auth token --user tomer-shvadron)"
 
 Labels, milestones and the **Reprise** project board come from `scripts/github/bootstrap.sh` (idempotent, `DRY_RUN=1` to preview). `scripts/github/protect-main.sh` applies the merge settings and the branch protection on `main`, which requires the CI check named `ci`. The `e2e` job runs on every PR but is not required, by the owner's decision (2026-11-17). A third job, `bench-compare`, is not required yet: it becomes required once it has run on ten PRs with no false failure, and the PR that adds it to `protect-main.sh` cites those runs.
 
-The `release.yml` workflow's `package (mac-arm64)`, `package (mac-x64)` and `package (windows-x64)` checks run only when a change touches what the desktop build reads (the paths are in the workflow): on PRs, `mac-arm64` and `windows-x64`; on pushes to `main`, on `v*` tags and on manual `workflow_dispatch` runs, all three. `mac-x64`, the slowest, is therefore not checked before the merge: after merging a PR that ran the `package` checks, the lead looks at the `Release` run on `main`, and a red `package (mac-x64)` there is treated like a red PR check (an issue, fixed before anything else merges on desktop paths and before the next tag). A PR aimed at Intel macOS can run all three before merge with `gh workflow run release.yml --ref <branch>`. They are not required by branch protection, and a skipped one is normal; by the lead's ruling a red one on a PR blocks the merge all the same, since it is the only run of the packaged app on Windows and Apple silicon before the merge.
+The `release.yml` workflow's `package (mac-arm64)` and `package (windows-x64)` checks run only when a change touches what the desktop build reads (the paths are in the workflow): on PRs, pushes to `main`, `v*` tags and manual `workflow_dispatch` runs alike. Intel Macs are not supported ([ADR-0029](docs/decisions/0029-drop-intel-mac-support.md)). They are not required by branch protection, and a skipped one is normal; by the lead's ruling a red one on a PR blocks the merge all the same, since it is the only run of the packaged app on Windows and Apple silicon before the merge.
 
 ## Layout and boundaries
 
@@ -98,7 +98,7 @@ pnpm dev                   # the web app on the Vite dev server
 pnpm build                 # production build of the web app
 pnpm desktop:dev           # the Electron app around the web core
 pnpm desktop:build         # fetches the GM sound bank first, then electron-vite build plus electron-builder installers for the host arch only; the release workflow passes --mac/--win and --arm64/--x64
-pnpm desktop:smoke         # launches the packaged app, opens a fixture, plays it, copies to the clipboard, edits it, recovers a killed session and expects a clean exit; REPRISE_EXPECTED_VERSION checks the version; the release workflow runs it on macOS arm64, macOS x64 and Windows (after desktop:build)
+pnpm desktop:smoke         # launches the packaged app, opens a fixture, plays it, copies to the clipboard, edits it, recovers a killed session and expects a clean exit; REPRISE_EXPECTED_VERSION checks the version; the release workflow runs it on macOS arm64 and Windows (after desktop:build)
 pnpm fixtures:check        # re-describes fixtures/ with alphaTab, fails on a stale manifest
 pnpm check:files [paths]   # the real-file pass (fixtures/ and local-tabs/ by default); reports in .check-files/
 pnpm sounds:fetch          # downloads the GM soundfont, verified by SHA-256

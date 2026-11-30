@@ -32,7 +32,7 @@ mac:
   identity: null
   # No arch lists: a local `pnpm desktop:build` packages the host arch only, and the release
   # workflow names each arch with --arm64 / --x64 on its own runner. The name carries the arch
-  # because the default gives the x64 dmg none, which would leave the two dmgs ambiguous.
+  # because the default gives an x64 dmg none, which would leave a local x64 build ambiguous.
   artifactName: ${productName}-${version}-mac-${arch}.${ext}
   target:
     - dmg

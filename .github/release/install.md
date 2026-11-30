@@ -5,10 +5,9 @@ Reprise is not signed or notarized yet, so macOS and Windows warn the first time
 | Your computer                      | Download                                  |
 | ---------------------------------- | ----------------------------------------- |
 | Mac with Apple silicon (M1 and on) | `Reprise-<version>-mac-arm64.dmg`         |
-| Mac with an Intel processor        | `Reprise-<version>-mac-x64.dmg`           |
 | Windows 10 or 11, 64-bit           | `Reprise-<version>-windows-x64-setup.exe` |
 
-The `.zip` files hold the same Mac apps without the disk image. Not sure which Mac you have? Apple menu → About This Mac.
+The `.zip` files hold the same Mac apps without the disk image. Reprise needs a Mac with Apple silicon; Intel Macs are not supported. Not sure which you have? Apple menu → About This Mac: the chip should say Apple M1 or later.
 
 ### macOS
 
