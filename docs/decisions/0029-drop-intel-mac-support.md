@@ -29,9 +29,23 @@ This reverses the earlier promise of an Intel build ([phase 0 plan](../plans/pha
 which is left as written. The generic `darwin` + `x64` handling in `scripts/desktop/fuses.ts` stays:
 it only matters to a local `pnpm desktop:build` on an Intel host.
 
+## Alternatives considered
+
+- **Pin `onnxruntime-node` 1.23.2 for darwin/x64 only.** Rejected: two runtime versions with
+  different model support, and a pin that never moves.
+- **The WebAssembly runtime on Intel.** Rejected: much slower, and a second code path to test.
+- **Keep shipping an x64 build without audio import.** Rejected: a feature split by architecture,
+  and the slowest packaging job kept for a shrinking platform.
+
 ## Consequences
 
 - The post-merge duty to check the `Release` run on `main` for a red `package (mac-x64)` goes away.
 - The minimum macOS version is not decided here; it is decided with the audio import feature
   (`onnxruntime-node` 1.31.1 needs macOS 14.0, Electron 45 allows 13.0).
-- Intel Mac users stay on the last release that carried an x64 build, if any.
+- No release has carried an x64 build yet, so no installed copy is left without updates.
+
+## Related
+
+- #538, the issue.
+- [ADR-0003](0003-electron-for-desktop.md)
+- [Phase 0 plan](../plans/phase-0-foundation.md), which promised the Intel build.
