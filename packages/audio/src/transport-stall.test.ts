@@ -9,8 +9,11 @@ import { createTransport } from './transport';
 const SAMPLE_RATE = 44_100;
 const LATENCY = 0.1;
 const MS = 0.001;
-/** Where the stall starts, mid-passage. */
-const BLOCK_AT = 2;
+/**
+ * Where the stall starts, mid-passage. At 2.4 s the span a 0.2 s window loses holds the 2.6 s beat
+ * click as well as notes, so the metronome path is under test too.
+ */
+const BLOCK_AT = 2.4;
 const SIXTEENTH = 0.125;
 const NOTES = 64;
 /** The beats of 4 bars at 120 BPM: a click on each. */
@@ -75,8 +78,8 @@ describe('a main-thread stall under the default look-ahead (#542)', () => {
   it('a 400 ms block loses nothing and delays nothing', async () => {
     const { sink, largestGap } = await playThroughStall(0.4);
     expect(largestGap).toBeGreaterThanOrEqual(0.4);
-    expect(sink.notes).toHaveLength(NOTES);
     expect(sink.clicks).toHaveLength(CLICKS);
+    expect(sink.notes).toHaveLength(NOTES);
     const whens = sink.notes.map((n) => n.when).sort((a, b) => a - b);
     for (const [index, when] of whens.entries()) {
       expect(Math.abs(when - grid(index))).toBeLessThan(MS);
@@ -89,8 +92,8 @@ describe('a main-thread stall under the default look-ahead (#542)', () => {
   it('a 500 ms block loses nothing and nothing is more than 50 ms late', async () => {
     const { sink, largestGap } = await playThroughStall(0.5);
     expect(largestGap).toBeGreaterThanOrEqual(0.5);
-    expect(sink.notes).toHaveLength(NOTES);
     expect(sink.clicks).toHaveLength(CLICKS);
+    expect(sink.notes).toHaveLength(NOTES);
     const whens = sink.notes.map((n) => n.when).sort((a, b) => a - b);
     for (const [index, when] of whens.entries()) {
       expect(Math.abs(when - grid(index))).toBeLessThanOrEqual(0.05 + 1e-6);
