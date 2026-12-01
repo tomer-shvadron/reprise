@@ -6,8 +6,15 @@ import type { WahState } from '../wah-lane';
 import { INLINE_STAGES } from '../effects/presets';
 import type { EffectSpec } from '../effects/presets';
 import { ImpulseBank } from '../effects/reverb-bus';
+import {
+  PARAM_SMOOTHING,
+  addTarget,
+  cancelTargets,
+  schedule,
+  targetOf,
+} from '../effects/scheduled-value';
+import type { Target } from '../effects/scheduled-value';
 
-const PARAM_SMOOTHING = 0.005;
 /** A send at zero this long is disconnected, its fade-out long done. */
 const SEND_IDLE_SECONDS = 0.1;
 
@@ -31,47 +38,6 @@ export interface StripSettings {
 
 function smooth(param: AudioParam, value: number, context: BaseAudioContext): void {
   param.setTargetAtTime(value, context.currentTime, PARAM_SMOOTHING);
-}
-
-/** A change at `at`: a linear glide from `from` over `ramp` seconds, or a smoothed step. */
-function schedule(param: AudioParam, from: number, value: number, at: number, ramp: number): void {
-  if (ramp > 0) {
-    param.setValueAtTime(from, at);
-    param.linearRampToValueAtTime(value, at + ramp);
-  } else {
-    param.setTargetAtTime(value, at, PARAM_SMOOTHING);
-  }
-}
-
-/**
- * A value a parameter takes from `at` on, reached at `end` (after a ramp); an immediate set is at
- * the time of the call.
- */
-interface Target {
-  at: number;
-  end: number;
-  value: number;
-}
-
-function targetOf(at: number | undefined, ramp: number, now: number, value: number): Target {
-  return at === undefined ? { at: now, end: now, value } : { at, end: at + ramp, value };
-}
-
-/** The target in effect at `when`: the latest at or before it, the later one set on a tie. */
-function targetAt(targets: readonly Target[], when: number): Target | undefined {
-  let found: Target | undefined;
-  for (const target of targets) if (target.at <= when) found = target;
-  return found;
-}
-
-/** Keeps the target in effect now and every later one, then adds `next` in time order. */
-function addTarget(targets: Target[], next: Target, now: number): Target[] {
-  const current = targetAt(targets, now);
-  const kept = targets.filter((target) => target === current || target.at > now);
-  const index = kept.findIndex((target) => target.at > next.at);
-  if (index < 0) kept.push(next);
-  else kept.splice(index, 0, next);
-  return kept;
 }
 
 /**
@@ -317,16 +283,7 @@ export class ChannelStrip {
   }
 
   #cancel(param: AudioParam, targets: readonly Target[], when: number): Target[] {
-    const kept = targets.filter((target) => target.at <= when);
-    // A ramp still moving at `when` would otherwise land after the caller's reset and win.
-    if (kept.length === targets.length && !kept.some((target) => target.end > when)) return kept;
-    // Firefox has no cancelAndHoldAtTime; there a ramp cut midway steps back before gliding.
-    // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- missing in Firefox, whatever lib.dom says
-    if (param.cancelAndHoldAtTime) param.cancelAndHoldAtTime(when);
-    else param.cancelScheduledValues(when);
-    const target = targetAt(kept, when);
-    if (target) param.setTargetAtTime(target.value, when, PARAM_SMOOTHING);
-    return kept;
+    return cancelTargets(param, targets, when);
   }
 
   setAudible(audible: boolean): void {
