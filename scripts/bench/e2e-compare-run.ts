@@ -6,7 +6,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync } from 'node:fs';
 import { cpus, tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 
@@ -161,14 +161,15 @@ function compare(baseDir: string, rounds: number, accepted: boolean): void {
     },
   };
   const out = mkdtempSync(join(tmpdir(), 'e2e-compare-'));
-  const reports = process.env['E2E_COMPARE_REPORTS'];
+  const reports = process.env['E2E_COMPARE_REPORTS'] || out;
+  mkdirSync(reports, { recursive: true });
   const measured: Record<'base' | 'head', Map<string, number>[]> = { base: [], head: [] };
   for (let round = 0; round < rounds; round++) {
     const order = round % 2 === 0 ? (['base', 'head'] as const) : (['head', 'base'] as const);
     for (const side of order) {
       const started = performance.now();
       const { dir, files, pattern } = sides[side];
-      const file = join(reports ?? out, `${side}-${String(round)}.json`);
+      const file = join(reports, `${side}-${String(round)}.json`);
       const port = FIRST_PORT + round * 2 + (side === 'base' ? 0 : 1);
       const result = measure(dir, files, pattern, file, port);
       measured[side].push(result);

@@ -340,3 +340,97 @@ jobs:
         env:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: node scripts/bench/compare-run.ts "$RUNNER_TEMP/main" ${{ steps.label.outputs.accepted == 'true' && '--accept-slower' || '' }}
+
+  # Measures the budgets table's two renderer rows (drop to paint, heap) on the PR's merge commit and
+  # on main, one runner, alternating, and fails on a relative slowdown: bench-compare's verdict on
+  # the e2e suite's numbers (docs/plans/roadmap.md#budgets). Beside `ci` and `e2e`, in neither
+  # aggregator and not a required check: like `e2e`, it is read by the lead before a merge.
+  e2e-compare:
+    name: e2e-compare
+    if: github.event_name == 'pull_request'
+    needs: build
+    runs-on: ubuntu-24.04
+    # Seven rounds of two sides at about 25 s each, plus setup and main's install and build.
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # The merge commit and its first parent, main as the PR would land on it.
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      # Ends a PR that touches nothing the renderer rows depend on in seconds.
+      - name: Watched paths
+        id: gate
+        run: node scripts/bench/e2e-compare-run.ts gate HEAD^1
+
+      - name: Set up the workspace
+        if: steps.gate.outputs.run == 'true'
+        uses: ./.github/actions/setup
+        with:
+          chromium: shell
+          soundfont: 'true'
+
+      # The PR side serves the build job's output, as the e2e shards do.
+      - name: Download the build
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+          path: apps/web/dist
+
+      - name: Install and build main
+        if: steps.gate.outputs.run == 'true'
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/main" HEAD^1
+          pnpm --dir "$RUNNER_TEMP/main" install --frozen-lockfile
+          # The soundfont is copied into dist/ from public/ at build time; fetch verifies the pins.
+          cp apps/web/public/sounds/gm/GeneralUser-GS.sf2 apps/web/public/sounds/gm/LICENSE.txt "$RUNNER_TEMP/main/apps/web/public/sounds/gm/"
+          pnpm --dir "$RUNNER_TEMP/main" sounds:fetch
+          pnpm --dir "$RUNNER_TEMP/main" build
+          # A no-op unless the PR bumps Playwright.
+          pnpm --dir "$RUNNER_TEMP/main" exec playwright install chromium --only-shell
+
+      # Read live, not from the event payload, so adding the label and re-running this job is enough.
+      - name: Accepted slowdown
+        id: label
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          accepted=$(gh api "repos/$REPO/issues/$PR/labels" --jq 'any(.[]; .name == "bench:accept-slower")')
+          echo "accepted=$accepted" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+
+      - name: Compare against main
+        id: compare
+        if: steps.gate.outputs.run == 'true'
+        timeout-minutes: 15
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          E2E_COMPARE_REPORTS: ${{ runner.temp }}/e2e-compare
+        run: node scripts/bench/e2e-compare-run.ts "$RUNNER_TEMP/main" ${{ steps.label.outputs.accepted == 'true' && '--accept-slower' || '' }}
+
+      - name: Upload the reports
+        if: ${{ !cancelled() && steps.compare.outcome == 'failure' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-compare-reports
+          path: ${{ runner.temp }}/e2e-compare/
+          retention-days: 14
+          if-no-files-found: warn

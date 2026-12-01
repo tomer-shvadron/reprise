@@ -57,7 +57,7 @@ The committed fixtures give one file per format (`FORMATS` in `scores.ts`), with
 
 ## Budgets
 
-`budgets.spec.ts` measures the roadmap's two renderer rows against the table itself (`scripts/bench/budgets.ts`, with the CI factor on the time row): drop to first paint as the median of three fresh pages, and V8's used heap after a forced garbage collection, with the audio engine built by a first key press and the long score's song loaded and played for a moment. Each prints a `budget:` line and, on CI, a row in the job summary.
+`budgets.spec.ts` measures the roadmap's two renderer rows against the table itself (`scripts/bench/budgets.ts`, with the CI factor on the time row): drop to first paint as the median of three fresh pages, and V8's used heap after a forced garbage collection, with the audio engine built by a first key press and the long score's song loaded and played for a moment. Each prints a `budget:` line and, on CI, a row in the job summary. `pnpm e2e:compare <base-dir>` and the `e2e-compare` CI job run this spec on `main`'s build and on the PR's, alternating, and read those `budget:` lines from Playwright's JSON report (`scripts/bench/e2e-compare.ts`), so the line must keep its format, `budget: <metric>: <number> ms|MB (`.
 
 ## Running in CI's Linux browser locally
 

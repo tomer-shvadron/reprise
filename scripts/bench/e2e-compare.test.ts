@@ -65,6 +65,62 @@ describe('readPlaywrightBudgets', () => {
     );
   });
 
+  it('reads a report trimmed from a real Playwright run, one chunk per console.log', () => {
+    const report = {
+      suites: [
+        {
+          title: 'player/budgets.spec.ts',
+          file: 'player/budgets.spec.ts',
+          specs: [
+            {
+              title: DROP,
+              tests: [
+                {
+                  results: [
+                    {
+                      status: 'failed',
+                      error: { message: 'Error: runs: 561, 602, 716 ms' },
+                      stdout: [
+                        {
+                          text: 'budget: Time from file drop to first paint: 602.2 ms (threshold 500 ms, budget 500 ms ×1)\n',
+                        },
+                      ],
+                    },
+                  ],
+                  status: 'unexpected',
+                },
+              ],
+            },
+            {
+              title: HEAP,
+              tests: [
+                {
+                  results: [
+                    {
+                      status: 'passed',
+                      stdout: [
+                        {
+                          text: 'budget: Renderer heap after opening the long score: 87.6 MB (threshold 400 MB, budget 400 MB ×1)\n',
+                        },
+                      ],
+                    },
+                  ],
+                  status: 'expected',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    expect(readPlaywrightBudgets(report)).toEqual(
+      new Map([
+        [DROP, 602.2],
+        [HEAP, 87.6],
+      ]),
+    );
+  });
+
   it('walks nested describe suites', () => {
     const report = {
       suites: [
