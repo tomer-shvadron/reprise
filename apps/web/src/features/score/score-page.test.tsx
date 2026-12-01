@@ -46,7 +46,7 @@ describe('ScorePage', () => {
     const page = result.pages[0];
     if (!page) throw new Error('no page');
     const { container } = render(
-      <ScorePage page={page} systems={[]} primitives={result.primitives} zoom={1} />,
+      <ScorePage page={page} systems={[]} systemPrimitives={[]} zoom={1} />,
     );
     const paper = container.firstElementChild;
     expect(paper).toHaveClass('score-page');
@@ -57,7 +57,7 @@ describe('ScorePage', () => {
     const page = result.pages[0];
     if (!page) throw new Error('no page');
     const { getByText } = render(
-      <ScorePage page={page} systems={[]} primitives={result.primitives} zoom={1}>
+      <ScorePage page={page} systems={[]} systemPrimitives={[]} zoom={1}>
         <span>Page 1</span>
       </ScorePage>,
     );

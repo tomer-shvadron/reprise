@@ -1,4 +1,4 @@
-import { EFFECT_PRESET_IDS, presetFamilyOf, resolveEffects } from '@reprise/audio';
+import { EFFECT_PRESET_IDS, beatSendsOf, presetFamilyOf, resolveEffects } from '@reprise/audio';
 import type { EffectPresetId } from '@reprise/audio';
 import type { Track } from '@reprise/model';
 
@@ -44,7 +44,11 @@ export function automaticLabel(
     { tier, gmTierBypass },
   );
   if (preset === undefined) {
-    return channelEffects && (track.channel.reverb > 0 || track.channel.chorus > 0)
+    // The track's own beats count; an `allTracks` change from another track does not, because the
+    // picker has the track and not the score.
+    const { reverb, chorus } = beatSendsOf(track);
+    return channelEffects &&
+      (track.channel.reverb > 0 || track.channel.chorus > 0 || reverb || chorus)
       ? 'Automatic (the file’s reverb and chorus)'
       : 'Automatic (off on GM sounds)';
   }

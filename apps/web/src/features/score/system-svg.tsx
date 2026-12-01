@@ -5,26 +5,26 @@ import { renderPrimitive } from './primitive-shape';
 import { samePrimitives, sameValue } from './primitive-svg';
 
 interface SystemPrimitivesProps {
+  /** The system's own primitives, indexed from 0. */
   primitives: readonly Primitive[];
-  range: Range;
 }
 
-function SystemPrimitivesImpl({ primitives, range }: SystemPrimitivesProps): ReactElement[] {
-  const elements: ReactElement[] = [];
-  for (let i = range.start; i < range.end; i++) {
-    const primitive = primitives[i];
-    if (primitive) elements.push(renderPrimitive(primitive, i - range.start));
-  }
-  return elements;
+function whole(primitives: readonly Primitive[]): Range {
+  return { start: 0, end: primitives.length };
+}
+
+function SystemPrimitivesImpl({ primitives }: SystemPrimitivesProps): ReactElement[] {
+  return primitives.map((primitive, i) => renderPrimitive(primitive, i));
 }
 
 /** Skips rendering while the system draws the same primitives, so a zoom change leaves it alone. */
 export const SystemPrimitives = memo(SystemPrimitivesImpl, (prev, next) =>
-  samePrimitives(prev.primitives, prev.range, next.primitives, next.range),
+  samePrimitives(prev.primitives, whole(prev.primitives), next.primitives, whole(next.primitives)),
 );
 
 export interface SystemSvgProps {
   system: System;
+  /** The system's own primitives, not the layout's flat array: React's development prop diff walks what a component holds. */
   primitives: readonly Primitive[];
   zoom: number;
   /** Page-relative position in screen px. */
@@ -48,7 +48,7 @@ function SystemSvgImpl({ system, primitives, zoom, left, top }: SystemSvgProps) 
       aria-hidden="true"
       focusable="false"
     >
-      <SystemPrimitives primitives={primitives} range={system.primitives} />
+      <SystemPrimitives primitives={primitives} />
     </svg>
   );
 }
@@ -65,8 +65,8 @@ export const SystemSvg = memo(
     sameValue(prev.system.bbox, next.system.bbox) &&
     samePrimitives(
       prev.primitives,
-      prev.system.primitives,
+      whole(prev.primitives),
       next.primitives,
-      next.system.primitives,
+      whole(next.primitives),
     ),
 );

@@ -4,6 +4,7 @@ import { CURVE_RANGE, DRIVE_OVERSAMPLE, driveCurve } from './curves';
 import { INLINE_STAGES } from './presets';
 import type { EffectSpec, InlineStage } from './presets';
 import type { ImpulseBank } from './reverb-bus';
+import { ScheduledValue } from './scheduled-value';
 
 /** The smoothing time constant of continuous parameters, as the strip's fader has. */
 const SMOOTHING = 0.005;
@@ -24,6 +25,8 @@ function smooth(param: AudioParam, value: number, context: BaseAudioContext, con
 /** A built stage, which takes new continuous parameters in place. */
 interface Built<P> extends Path {
   update(params: P): void;
+  /** The wet share as a lane a beat's mixer change can schedule; only the chorus has one. */
+  mix?: ScheduledValue;
 }
 
 interface StageDef<P> {
@@ -158,6 +161,15 @@ const modulation: StageDef<Params<'modulation'>> = {
     const tail = context.createGain();
     const dry = new GainNode(context, { gain: 1 - params.mix / 2 });
     const wet = new GainNode(context, { gain: params.mix });
+    // Both gains are affine in the mix, so a linear glide of the mix is a linear glide of each.
+    const mix = new ScheduledValue(
+      context,
+      [
+        { param: dry.gain, map: (value) => 1 - value / 2 },
+        { param: wet.gain, map: (value) => value },
+      ],
+      params.mix,
+    );
     const splitter = new ChannelSplitterNode(context, { numberOfOutputs: 2 });
     const merger = new ChannelMergerNode(context, { numberOfInputs: 2 });
     const left = new DelayNode(context, { maxDelayTime: 0.05, delayTime: BASE_DELAY });
@@ -179,9 +191,11 @@ const modulation: StageDef<Params<'modulation'>> = {
     return {
       head,
       tail,
+      mix,
       update: (next) => {
-        smooth(dry.gain, 1 - next.mix / 2, context);
-        smooth(wet.gain, next.mix, context);
+        // A change handed out before this one must not land over it (a preset chosen mid-song).
+        mix.cancelAfter(context.currentTime);
+        mix.set(next.mix);
         smooth(lfo.frequency, next.rate, context);
         smooth(swingLeft.gain, next.depth, context);
         smooth(swingRight.gain, -next.depth, context);
@@ -271,6 +285,11 @@ class Stage<P> {
     return this.#wanted !== undefined;
   }
 
+  /** The built path's wet-share lane while the stage is switched on; see `Built.mix`. */
+  get mix(): ScheduledValue | undefined {
+    return this.#wanted === undefined ? undefined : this.#built?.mix;
+  }
+
   /** Whether `spec` asks for a different path (or none) than this stage has now. */
   changes(spec: EffectSpec): boolean {
     const params = this.pick(spec);
@@ -320,6 +339,7 @@ export class EffectsChain {
     active: () => boolean;
     slot: BypassSlot;
   }[] = [];
+  readonly #modulation: Stage<Params<'modulation'>>;
   readonly #nodes: GainNode[];
   readonly #context: BaseAudioContext;
   readonly #impulses: ImpulseBank;
@@ -341,7 +361,8 @@ export class EffectsChain {
     this.#add('drive', new Stage(drive, (spec) => spec.drive, slotOf('drive')));
     this.#add('tone', new Stage(tone, (spec) => spec.tone, slotOf('tone')));
     this.#add('cabinet', new Stage(cabinet, (spec) => spec.cabinet, slotOf('cabinet')));
-    this.#add('modulation', new Stage(modulation, (spec) => spec.modulation, slotOf('modulation')));
+    this.#modulation = new Stage(modulation, (spec) => spec.modulation, slotOf('modulation'));
+    this.#add('modulation', this.#modulation);
     this.#add('delay', new Stage(delay, (spec) => spec.delay, slotOf('delay')));
     this.#add('output', new Stage(output, (spec) => spec.output, slotOf('output')));
   }
@@ -377,6 +398,20 @@ export class EffectsChain {
   /** Moves every stage to `spec`; a fresh chain passes `immediate`, as the strip fades it in. */
   apply(spec: EffectSpec, immediate = false): void {
     for (const { apply } of this.#stages) apply(spec, this.#context, this.#impulses, immediate);
+  }
+
+  /**
+   * The chorus's wet share from `at` (a smoothed step, or a linear glide over `ramp` seconds), or
+   * now with no `at`. A no-op while the chorus stage has no built path, which is why a track whose
+   * beats change the chorus has the stage built ahead of the song.
+   */
+  scheduleModulationMix(mix: number, at?: number, ramp = 0): void {
+    this.#modulation.mix?.set(mix, at, ramp);
+  }
+
+  /** Drops the chorus mix changes scheduled after `when`, as the strip does its fader's. */
+  cancelAfter(when: number): void {
+    this.#modulation.mix?.cancelAfter(when);
   }
 
   dispose(): void {

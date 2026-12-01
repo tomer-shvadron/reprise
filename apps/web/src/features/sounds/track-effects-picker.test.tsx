@@ -1,6 +1,7 @@
 import { write } from '@reprise/formats';
 import { setTrackProperties } from '@reprise/model';
-import { score } from '@reprise/model/testing';
+import { note, score } from '@reprise/model/testing';
+import type { BeatSpec } from '@reprise/model/testing';
 import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
@@ -11,10 +12,11 @@ import { createTestServices } from '@/test/services';
 
 import { TrackEffectsPicker } from './track-effects-picker';
 
-async function setup(program = 30) {
+async function setup(program = 30, mix?: BeatSpec['mix']) {
   const services = createTestServices();
   mirrorAudio(services);
-  const song = score().track('guitar', { name: 'Lead', program }).build();
+  const builder = score().track('guitar', { name: 'Lead', program });
+  const song = (mix ? builder.bar().beat('1', [note(1, 3)], { mix }) : builder).build();
   const { bytes } = await write(song, 'reprise');
   await act(async () => {
     await services.document.getState().openBytes('song.reprise', bytes);
@@ -64,6 +66,23 @@ describe('TrackEffectsPicker', () => {
     expect(
       screen.getByRole('option', { name: 'Automatic (the file’s reverb and chorus)' }),
     ).toBeInTheDocument();
+    act(() => {
+      services.audio.setChannelEffects(false);
+    });
+    expect(
+      screen.getByRole('option', { name: 'Automatic (off on GM sounds)' }),
+    ).toBeInTheDocument();
+  });
+
+  it('says the file’s reverb and chorus apply when a beat of the track changes them', async () => {
+    await setup(30, { chorus: { value: 40 } });
+    expect(
+      screen.getByRole('option', { name: 'Automatic (the file’s reverb and chorus)' }),
+    ).toBeInTheDocument();
+  });
+
+  it('says off on GM sounds for such a track once the channel effects are switched off', async () => {
+    const { services } = await setup(30, { reverb: { value: 40 } });
     act(() => {
       services.audio.setChannelEffects(false);
     });
