@@ -93,6 +93,7 @@ export function DropZone() {
       const handle = droppedHandle(event);
       void Promise.all([file.arrayBuffer(), handle]).then(
         ([buffer, picked]) => {
+          Reflect.set(window, '__held', new Array<number>(4_194_304).fill(0.5));
           const opened = {
             name: file.name,
             bytes: new Uint8Array(buffer),
