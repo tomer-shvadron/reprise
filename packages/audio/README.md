@@ -838,10 +838,15 @@ from the new level and a later ramp from the value the kept change left. Open ga
 _becomes_ file-driven during playback, its changes handed out ahead are lost, and so is the value
 the beats before the playhead had given it: a bypass toggled off, `setChannelEffects(true)`, a
 preset removed, an `allTracks` change on another track that gives this part to the file. The part
-sits at the track's starting level until the next run start, seek or loop wrap. Keeping pending
+sits at the track's starting level until the next run start, seek or loop wrap. A move of
+ownership sets the level again, so a change that had already landed does not stay on a part the
+file left. One more case of the same family: a level edit replaces a beat change already in effect,
+since the lane cannot tell a beat's change from a baseline (a step to 0.4 that landed becomes the
+edited 0.25, and a ramp under way holds and then ends at the edited level); the edited level is
+heard until that part's next change, a seek, a loop wrap or a stop and play. Keeping pending
 changes across these cannot work (a bypassed chorus path is disposed and rebuilt with a fresh lane,
 a send's lane is dropped after 0.1 s, and nothing is handed out while the part is not driven); the
-fix is the scheduler's re-plan of #547, which restores the settled mix at the playhead and
+fix, for all of them, is the scheduler's re-plan of #547, which restores the settled mix at the playhead and
 re-issues the window.
 
 **Level step.** A voice is mono and the chorus stage's head is stereo, and a `StereoPannerNode`
