@@ -187,8 +187,9 @@ export class App {
     await expect.poll(async () => (await this.level()).rms).toBeGreaterThan(1e-3);
   }
 
-  /** Starts the window `expectHeardSince` looks at; call it before the action that makes the sound. */
+  /** Starts the window `expectHeardSince` looks at, once the meter is loaded. Call it in silence, before the action that makes the sound. */
   async markHearing(): Promise<void> {
+    await expect.poll(() => this.page.evaluate(() => window.__e2e.meterReady())).toBe(true);
     await this.page.evaluate(() => {
       window.__e2e.mark();
     });

@@ -46,11 +46,14 @@ export interface E2eProbe {
   writes: { name: string; size: number }[];
   contexts: AudioContext[];
   level(): { rms: number; peak: number; state: AudioContextState | 'none' };
-  /** Starts a new window for `heard`: forgets what has sounded so far. */
+  /** Every AudioContext has loaded its meter worklet, so `mark` and `heard` see all its sound. */
+  meterReady(): boolean;
+  /** Starts a window for `heard` at the audio clock's now. Take it in silence. */
   mark(): void;
   /**
-   * The loudest block RMS (1024 frames) the master bus carried since the last `mark`, whenever
-   * it sounded, so a short one-shot cannot decay between two polls.
+   * The loudest quantum RMS (128 frames) the master bus carried since the last `mark`, measured on
+   * the audio thread, so a short one-shot cannot decay between two polls and a stalled main
+   * thread cannot lose it.
    */
   heard(): number;
   peakWhile(field: ReadoutField, text: string): Promise<number>;
@@ -81,13 +84,40 @@ export function installPageHooks(): void {
   window.AudioContext = new Proxy(NativeContext, {
     construct(target, args: unknown[], newTarget: unknown) {
       const context: unknown = Reflect.construct(target, args, newTarget as never);
-      if (context instanceof NativeContext) contexts.push(context);
+      if (context instanceof NativeContext) {
+        contexts.push(context);
+        attachMeter(context);
+      }
       return context as object;
     },
   });
 
   // Each realtime context's destination is reached through a gain that also feeds an analyser.
-  let heardRms = 0;
+  // The block meter (an AudioWorklet, see `meter-module.ts`) reports each audible quantum with its
+  // audio-clock time. The reports are queued messages, so a stalled main thread loses none, and
+  // `heard` counts only those at or after the mark, which is taken on the same clock.
+  const METER_URL = '/__e2e-meter.js';
+  const meters = new Map<
+    BaseAudioContext,
+    { ready: boolean; mark: number; reports: [number, number][] }
+  >();
+  const attachMeter = (context: AudioContext) => {
+    const meter = { ready: false, mark: 0, reports: [] as [number, number][] };
+    meters.set(context, meter);
+    // The module comes from the page's own origin (the e2e preview serves it, see vite.config.ts):
+    // the app's script-src is 'self', which refuses a Blob URL, and Playwright's `route` does not
+    // see worklet fetches.
+    void context.audioWorklet.addModule(METER_URL).then(() => {
+      const node = new AudioWorkletNode(context, 'e2e-meter', { numberOfOutputs: 1 });
+      node.port.onmessage = (event: MessageEvent<[number, number]>) => {
+        meter.reports.push(event.data);
+      };
+      Reflect.apply(connect, tapOf(context).gain, [node]);
+      // A worklet is only pulled when it reaches the destination; it outputs silence.
+      Reflect.apply(connect, node, [context.destination]);
+      meter.ready = true;
+    });
+  };
   const taps = new WeakMap<BaseAudioContext, { gain: GainNode; analyser: AnalyserNode }>();
   const connect = Reflect.get(AudioNode.prototype, 'connect');
   const disconnect = Reflect.get(AudioNode.prototype, 'disconnect');
@@ -99,22 +129,6 @@ export function installPageHooks(): void {
       analyser.fftSize = 2048;
       Reflect.apply(connect, gain, [context.destination]);
       Reflect.apply(connect, gain, [analyser]);
-      // A block meter that runs on every audio block, not only when the test polls: a one-shot
-      // such as a previewed note is over before a poll. It is wired to the destination to run
-      // and outputs silence.
-      // ScriptProcessorNode is deprecated, but it is the one meter that needs no module load and
-      // is exact per block; the suite runs in Chromium, which keeps it.
-      /* eslint-disable @typescript-eslint/no-deprecated */
-      const meter = context.createScriptProcessor(1024, 1, 1);
-      meter.onaudioprocess = (event) => {
-        const block = event.inputBuffer;
-        let sum = 0;
-        for (const sample of block.getChannelData(0)) sum += sample * sample;
-        heardRms = Math.max(heardRms, Math.sqrt(sum / block.length));
-      };
-      /* eslint-enable @typescript-eslint/no-deprecated */
-      Reflect.apply(connect, gain, [meter]);
-      Reflect.apply(connect, meter, [context.destination]);
       tap = { gain, analyser };
       taps.set(context, tap);
     }
@@ -140,10 +154,22 @@ export function installPageHooks(): void {
     },
   });
 
+  const meterReady = () => contexts.length > 0 && [...meters.values()].every((m) => m.ready);
   const mark = () => {
-    heardRms = 0;
+    for (const [context, meter] of meters) {
+      meter.mark = context.currentTime;
+      meter.reports = [];
+    }
   };
-  const heard = () => heardRms;
+  const heard = () => {
+    let loudest = 0;
+    for (const meter of meters.values()) {
+      for (const [time, rms] of meter.reports) {
+        if (time >= meter.mark) loudest = Math.max(loudest, rms);
+      }
+    }
+    return loudest;
+  };
   const samples = new Float32Array(2048);
   const level = () => {
     const context = contexts[0];
@@ -373,6 +399,7 @@ export function installPageHooks(): void {
     writes,
     contexts,
     level,
+    meterReady,
     mark,
     heard,
     peakWhile,
