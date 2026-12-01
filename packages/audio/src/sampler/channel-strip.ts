@@ -8,6 +8,7 @@ import type { EffectSpec } from '../effects/presets';
 import { ImpulseBank } from '../effects/reverb-bus';
 import {
   PARAM_SMOOTHING,
+  ScheduledValue,
   addTarget,
   cancelTargets,
   schedule,
@@ -66,7 +67,9 @@ export class ChannelStrip {
   #chain: EffectsChain | undefined;
   #spec = '{}';
   #send: GainNode | undefined;
-  #sendLevel = 0;
+  #sendLane: ScheduledValue | undefined;
+  /** Whether the send stays connected, at 0 too: the file's reverb drives it. */
+  #sendHeld = false;
   #wah: WahPedal | undefined;
   #previewWah: WahPedal | undefined;
 
@@ -187,7 +190,7 @@ export class ChannelStrip {
       this.#chain = undefined;
       this.#slot.set(undefined);
     }
-    this.#setSend(spec?.reverb?.send ?? 0);
+    this.#setSend(spec?.reverb?.send ?? 0, spec?.reverb !== undefined);
   }
 
   #build(spec: EffectSpec): Path {
@@ -203,28 +206,42 @@ export class ChannelStrip {
     };
   }
 
-  #setSend(level: number): void {
-    this.#sendLevel = level;
-    if (level > 0) {
+  /** `hold` keeps the send connected at 0, for a track whose beats raise it later. */
+  #setSend(level: number, hold: boolean): void {
+    this.#sendHeld = level > 0 || hold;
+    if (this.#sendHeld) {
       if (!this.#send) {
         const send = this.#context.createGain();
         send.gain.value = 0;
         this.#panner.connect(send);
         send.connect(this.#effects.reverb());
         this.#send = send;
+        this.#sendLane = new ScheduledValue(this.#context, [{ param: send.gain }], 0);
       }
-      smooth(this.#send.gain, level, this.#context);
+      this.#sendLane?.set(level);
       return;
     }
     const send = this.#send;
     if (!send) return;
-    smooth(send.gain, 0, this.#context);
+    this.#sendLane?.set(0);
     this.#effects.defer(this.#context.currentTime + SEND_IDLE_SECONDS, () => {
-      if (this.#send !== send || this.#sendLevel > 0) return;
+      if (this.#send !== send || this.#sendHeld) return;
       this.#panner.disconnect(send);
       send.disconnect();
       this.#send = undefined;
+      this.#sendLane = undefined;
     });
+  }
+
+  /**
+   * A beat's reverb send level and chorus mix (linear, in the units `trackEffectsOf` builds) at
+   * `at`, gliding over `ramp` seconds; now with no `at`. A part the strip did not build for (no
+   * send, no chorus stage) is ignored: the engine builds both ahead for a track whose beats move
+   * them, so nothing is built here.
+   */
+  setChannelSends(sends: { reverb?: number; chorus?: number }, at?: number, ramp = 0): void {
+    if (sends.reverb !== undefined) this.#sendLane?.set(sends.reverb, at, ramp);
+    if (sends.chorus !== undefined) this.#chain?.scheduleModulationMix(sends.chorus, at, ramp);
   }
 
   get mute(): boolean {
@@ -270,13 +287,15 @@ export class ChannelStrip {
   }
 
   /**
-   * Drops the gain and pan changes scheduled after `when`, holds a ramp still moving then, and
+   * Drops the gain, pan, reverb send and chorus mix changes scheduled after `when`, holds a ramp still moving then, and
    * glides from there to the value in effect at `when`, so a ramp cut midway neither freezes nor
    * jumps back to where it began, and a set made at `when` lands after it.
    */
   cancelAfter(when: number): void {
     this.#gainTargets = this.#cancel(this.#fader.gain, this.#gainTargets, when);
     this.#panTargets = this.#cancel(this.#panner.pan, this.#panTargets, when);
+    this.#sendLane?.cancelAfter(when);
+    this.#chain?.cancelAfter(when);
     this.#wah?.cancelAfter(when);
     this.#gain = this.#gainTargets.at(-1)?.value ?? this.#gain;
     this.#pan = this.#panTargets.at(-1)?.value ?? this.#pan;

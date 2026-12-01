@@ -3,6 +3,7 @@ import type { Id, Note, Track } from '@reprise/model';
 
 import { realtimeDefer } from '../effects/bypass-slot';
 import type { Defer } from '../effects/bypass-slot';
+import { chorusMixOf, reverbSendOf } from '../effects/presets';
 import type { EffectSpec } from '../effects/presets';
 import { ImpulseBank, ReverbBus } from '../effects/reverb-bus';
 import { ChannelStrip, MasterBus, applySolo } from './channel-strip';
@@ -357,6 +358,26 @@ export class Sampler {
       timing?.ramp,
     );
     applySolo(this.#strips());
+  }
+
+  /**
+   * A beat's reverb send and chorus mix (0..127, the file's units) on the track's strip, now or at
+   * `timing.at`, gliding over `timing.ramp`. A part the strip has no send or chorus stage for is
+   * ignored; see `ChannelStrip.setChannelSends`.
+   */
+  setChannelSends(
+    id: Id,
+    sends: { reverb?: number; chorus?: number },
+    timing?: TrackParamsTiming,
+  ): void {
+    this.#state(id).strip.setChannelSends(
+      {
+        ...(sends.reverb !== undefined && { reverb: reverbSendOf(sends.reverb) }),
+        ...(sends.chorus !== undefined && { chorus: chorusMixOf(sends.chorus) }),
+      },
+      timing?.at,
+      timing?.ramp,
+    );
   }
 
   /** A wah pedal change on the track's strip at `at`; see `ChannelStrip.setWah`. */

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { ChannelStrip } from '../sampler/channel-strip';
+import { EffectsChain } from './chain';
 import { EFFECT_PRESET_IDS, stagesOf } from './presets';
 import type { EffectPresetId, EffectSpec } from './presets';
 import { ImpulseBank } from './reverb-bus';
@@ -425,5 +426,20 @@ describe('delay', () => {
     const echo = (n: number): number => rms(out, 0.2 * n - 0.01, 0.2 * n + 0.06);
     expect(echo(1)).toBeGreaterThan(0.05);
     for (const n of [1, 2, 3, 4]) expect(echo(n + 1)).toBeLessThan(0.7 * echo(n));
+  });
+});
+
+describe('scheduleModulationMix and cancelAfter', () => {
+  it('are no-ops on a chain with no modulation path', () => {
+    const ctx = context(0.1);
+    const manual = new ManualDefer();
+    const chain = new EffectsChain(ctx, new ImpulseBank(ctx), manual.defer);
+    chain.apply({ input: { gainDb: 0 } }, true);
+    expect(() => {
+      chain.scheduleModulationMix(0.4, 0.05, 0.02);
+      chain.cancelAfter(0.01);
+    }).not.toThrow();
+    expect(chain.active).toEqual(['input']);
+    chain.dispose();
   });
 });
