@@ -6,7 +6,13 @@
     "allowImportingTsExtensions": true,
     "outDir": ".tsbuild/e2e"
   },
-  "include": ["e2e/player", "e2e/editor", "src/test/contrast.ts", "playwright.config.ts"],
+  "include": [
+    "e2e/player",
+    "e2e/editor",
+    "e2e/preview-server.ts",
+    "src/test/contrast.ts",
+    "playwright.config.ts"
+  ],
   "references": [
     { "path": "../../packages/model" },
     { "path": "../../packages/formats" },
