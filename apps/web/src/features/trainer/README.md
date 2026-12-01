@@ -68,7 +68,11 @@ shared field is a `type:contract` issue for the lead.
   "Missed pass" in the 0.525 s between the event and the audible wrap (#542) still belongs to the
   pass that is ending: the store keeps the judged pass until the position, which is read from the
   audio clock, drops to the loop's start, and a press in between judges it again as missed (the step
-  is taken back). The step's record in the practice session and the `done` state wait for the wrap
+  is taken back; that is audible, since up to 0.5 s of the next pass is already handed out at the
+  stepped tempo, so it starts fast and slows mid-bar). The position is `context.currentTime`, not
+  compensated for the output latency, so a press within that latency after the wrap still counts
+  for the new pass. A pause between the event and the wrap drops the verdict and restores the
+  tempo: the resumed run fires its own event and judges the pass once. The step's record in the practice session and the `done` state wait for the wrap
   as well; the tempo cannot, because the next pass is scheduled at once. With no audible position
   there is nothing to wait for and a pass is judged at its event.
 - The run lives in the store, outside React, so closing the panel does not stop it. The panel gets

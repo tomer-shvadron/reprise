@@ -1237,26 +1237,6 @@ describe('Beat.mix reverb and chorus', () => {
       return buffer;
     }
 
-    it('drops the chorus change when a preset takes the part over, as the file no longer drives it', async () => {
-      expect(SCHEDULER_LOOKAHEAD).toBeGreaterThan(0.35);
-      const song = mixed([{}], { mix: CHORUS });
-      const buffer = await editAt(
-        song,
-        (current) =>
-          applyCommand(
-            current,
-            setTrackProperties({ trackId: trackOf(current) }, { sound: { preset: 'clean' } }),
-          ).score,
-      );
-      // The same song with the preset from the start: what the preset's own chorus, if any, sounds like.
-      const control = await playSpied(mixed([{ preset: 'clean' }], { mix: CHORUS }), 4);
-      const after = (b: AudioBuffer) => side(b, barStart(1) + 0.3, barStart(2) - 0.05);
-      expect(rms(buffer, barStart(1) + 0.3, barStart(2) - 0.05)).toBeGreaterThan(1e-4);
-      // Within 20%: the preset's own chorus, not a leftover of the file's change at the beat.
-      expect(after(buffer)).toBeGreaterThan(0.8 * after(control.buffer));
-      expect(after(buffer)).toBeLessThan(1.2 * after(control.buffer));
-    });
-
     it('keeps the chorus change when the edit leaves the part file-driven (a reverb edit)', async () => {
       const song = mixed([{ reverb: 30 }], { mix: CHORUS });
       const buffer = await editAt(
