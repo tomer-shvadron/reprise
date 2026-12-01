@@ -32,9 +32,11 @@ animation frame -> currentTime -> position event
   the window is control latency; what waits for notes already handed out (up to 0.525 s), and what
   does not:
 
-  | Waits for the window                                                                                                                | Takes effect at once                                                                                                                                                         |
-  | ----------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-  | Tempo (`retime` from the cursor); loop on, off or range; metronome on; the standalone click's BPM; the speed trainer's `loop` event | Play, pause, stop, seek; mute, solo, volume and pan; metronome off; master volume; an edit or sound change (a cut and restart); `Beat.mix` changes (scheduled at their beat) |
+  | Waits for the window                                                                                                                                                                | Takes effect at once                                                                                                           |
+  | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+  | Tempo (`retime` from the cursor); loop on, off or range; metronome on; the standalone click's settings (BPM, beats per bar, accents, subdivision); the speed trainer's `loop` event | Play, pause, stop, seek; mute, solo, volume and pan; metronome off; master volume; an edit or sound change (a cut and restart) |
+
+  `Beat.mix` changes are in neither column: they are scheduled at their beat, so they are exact at any window.
 
 - **The core is pure.** `advance`, `startRun`, `retime` and `withLoop` (`src/scheduler.ts`) take
   and return plain data and never touch Web Audio or a timer, so moving the scheduler into a
