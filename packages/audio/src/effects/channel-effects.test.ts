@@ -4,7 +4,8 @@ import { Sampler } from '../sampler/sampler';
 import type { SamplerTrack } from '../sampler/sampler';
 import { offline, peak, rms, sineInstrument } from '../sampler/test/offline';
 import { CHANNEL_CHORUS, EFFECT_PRESETS, channelEffects } from './presets';
-import type { EffectSpec } from './presets';
+import type { EffectSpec, MixSends } from './presets';
+import { SCHEDULER_LOOKAHEAD } from '../ticker';
 import { ManualDefer, render } from './test/measure';
 
 const CHANNEL = { volume: 127, pan: 64, chorus: 0, reverb: 0, phaser: 0, tremolo: 0 };
@@ -89,12 +90,13 @@ describe("a beat's reverb and chorus changes on a prebuilt strip", () => {
     schedule: (sampler: Sampler) => void = () => undefined,
     seconds = 2,
     actions: (sampler: Sampler) => readonly { at: number; run: () => void }[] = () => [],
+    driven?: MixSends,
   ) {
     const context = offline(seconds);
     const manual = new ManualDefer();
     const sampler = new Sampler(context, { defer: manual.defer });
     sampler.addTrack(strip, sineInstrument());
-    if (spec) sampler.setEffects('a', spec);
+    if (spec) sampler.setEffects('a', spec, driven);
     for (const [when, release] of notes) {
       sampler.noteOn('a', { key: 69, velocity: 60, when })?.release(release);
     }
@@ -200,37 +202,209 @@ describe("a beat's reverb and chorus changes on a prebuilt strip", () => {
     expect(tailOf(moved) / tailOf(steady)).toBeLessThan(1.1);
   });
 
-  it('keeps a handed-out chorus change when only the reverb send moves, and drops it when the chorus level does', async () => {
+  it('keeps a handed-out chorus change when only the reverb send moves', async () => {
     // Same stage keys either way, so the strip keeps its chain and the change reaches `update` (#542:
     // the 0.5 s window hands more changes out before a mid-song edit).
     const notes = [[0.05, 1.9]] as const;
+    const driven = { reverb: false, chorus: true };
     const early = (sampler: Sampler) => {
       sampler.setChannelSends('a', { chorus: 127 }, { at: 0.6 });
     };
-    const editTo = (spec: EffectSpec) => (sampler: Sampler) => [
+    const edit = (sampler: Sampler) => [
       {
         at: 0.3,
         run: () => {
-          sampler.setEffects('a', spec);
+          sampler.setEffects('a', { ...CHORUS_AT_ZERO, reverb: { send: 0.1 } }, driven);
         },
       },
     ];
-    const sendOnly: EffectSpec = { ...CHORUS_AT_ZERO, reverb: { send: 0.1 } };
-    const [keptLeft, keptRight] = await run(CHORUS_AT_ZERO, notes, early, 2, editTo(sendOnly));
+    const [keptLeft, keptRight] = await run(CHORUS_AT_ZERO, notes, early, 2, edit, driven);
     // The change at 0.6 s lands: the chorus is on at 127's level, as with no edit.
-    const [plainLeft, plainRight] = await run(CHORUS_AT_ZERO, notes, early);
+    const [plainLeft, plainRight] = await run(CHORUS_AT_ZERO, notes, early, 2, undefined, driven);
     expect(side(keptLeft, keptRight, 1.0, 1.9)).toBeGreaterThan(1e-3);
     expect(
       side(keptLeft, keptRight, 1.0, 1.9) / side(plainLeft, plainRight, 1.0, 1.9),
     ).toBeGreaterThan(0.9);
+  });
 
-    // The chorus level moves: the handed-out change is cancelled and the chosen 0.1 holds.
-    const lowered: EffectSpec = { modulation: { ...CHANNEL_CHORUS, mix: 0.1 } };
-    const [lowLeft, lowRight] = await run(CHORUS_AT_ZERO, notes, early, 2, editTo(lowered));
-    const [steadyLeft, steadyRight] = await run(lowered, notes);
-    const ratio = side(lowLeft, lowRight, 1.0, 1.9) / side(steadyLeft, steadyRight, 1.0, 1.9);
-    expect(ratio).toBeGreaterThan(0.9);
-    expect(ratio).toBeLessThan(1.1);
+  describe('ownership of a handed-out change (#555)', () => {
+    const BEAT = 0.6;
+    // The edit comes inside the look-ahead before the beat, so the change is already handed out.
+    const EDIT = BEAT - SCHEDULER_LOOKAHEAD + 0.1;
+    const both: MixSends = { reverb: true, chorus: true };
+    const neither: MixSends = { reverb: false, chorus: false };
+    const early = (sampler: Sampler) => {
+      sampler.setChannelSends('a', { chorus: 127, reverb: 127 }, { at: BEAT });
+    };
+    const editTo = (spec: EffectSpec, driven: MixSends) => (sampler: Sampler) => [
+      {
+        at: EDIT,
+        run: () => {
+          sampler.setEffects('a', spec, driven);
+        },
+      },
+    ];
+    const chorusOf = async (
+      initial: MixSends,
+      edit?: [EffectSpec, MixSends],
+      from: EffectSpec = CHORUS_AT_ZERO,
+    ) => {
+      const [left, right] = await run(
+        from,
+        [[0.05, 1.9]],
+        early,
+        2,
+        edit ? editTo(...edit) : undefined,
+        initial,
+      );
+      return side(left, right, 1.0, 1.9);
+    };
+    const tailOf = async (initial: MixSends, edit?: [EffectSpec, MixSends]) => {
+      const [left] = await run(
+        SEND_AT_ZERO,
+        [[0.7, 0.8]],
+        early,
+        2,
+        edit ? editTo(...edit) : undefined,
+        initial,
+      );
+      return rms(left, 1.0, 1.9);
+    };
+
+    it('keeps the change when the level of a part the file still drives is edited', async () => {
+      expect(EDIT).toBeLessThan(BEAT);
+      const plain = await chorusOf(both);
+      expect(plain).toBeGreaterThan(1e-3);
+      const lowered: EffectSpec = { modulation: { ...CHANNEL_CHORUS, mix: 0.1 } };
+      expect(await chorusOf(both, [lowered, both])).toBeGreaterThan(plain * 0.9);
+      const plainTail = await tailOf(both);
+      expect(plainTail).toBeGreaterThan(1e-4);
+      expect(await tailOf(both, [{ reverb: { send: 0.1 } }, both])).toBeGreaterThan(
+        plainTail * 0.9,
+      );
+    });
+
+    it('cancels the change when the file stops driving a part at the same level', async () => {
+      expect(await chorusOf(both, [CHORUS_AT_ZERO, neither])).toBe(0);
+      expect(await tailOf(both, [SEND_AT_ZERO, neither])).toBe(0);
+    });
+
+    it('keeps a change over a lowered level and over a level of 0 (#555)', async () => {
+      const from: EffectSpec = { modulation: { ...CHANNEL_CHORUS, mix: 0.2 } };
+      const plain = await chorusOf(both, undefined, from);
+      expect(plain).toBeGreaterThan(1e-3);
+      const lowered: EffectSpec = { modulation: { ...CHANNEL_CHORUS, mix: 0.05 } };
+      expect(await chorusOf(both, [lowered, both], from)).toBeGreaterThan(plain * 0.9);
+      expect(await chorusOf(both, [CHORUS_AT_ZERO, both], from)).toBeGreaterThan(plain * 0.9);
+    });
+
+    it('cancels one part and leaves the other part alone when only its ownership moves', async () => {
+      const bothAtZero: EffectSpec = { ...CHORUS_AT_ZERO, ...SEND_AT_ZERO };
+      const notes = [
+        [0.05, 0.2],
+        [0.7, 0.8],
+      ] as const;
+      const [left, right] = await run(
+        bothAtZero,
+        notes,
+        early,
+        2,
+        editTo(bothAtZero, { reverb: false, chorus: true }),
+        both,
+      );
+      expect(side(left, right, 0.75, 0.79)).toBeGreaterThan(1e-3);
+      expect(rms(left, 1.2, 1.9)).toBe(0);
+    });
+
+    it('resets a part to its level when ownership moves after the change has landed', async () => {
+      const late = (spec: EffectSpec, driven: MixSends) => (sampler: Sampler) => [
+        {
+          at: 1.2,
+          run: () => {
+            sampler.setEffects('a', spec, driven);
+          },
+        },
+      ];
+      const [left, right] = await run(
+        CHORUS_AT_ZERO,
+        [[0.05, 1.9]],
+        early,
+        2,
+        late(CHORUS_AT_ZERO, neither),
+        both,
+      );
+      expect(side(left, right, 1.0, 1.15)).toBeGreaterThan(1e-3);
+      expect(side(left, right, 1.5, 1.9)).toBeLessThan(1e-6);
+      const notes = [
+        [0.7, 0.8],
+        [1.5, 1.6],
+      ] as const;
+      const [tail] = await run(SEND_AT_ZERO, notes, early, 2, late(SEND_AT_ZERO, neither), both);
+      const [stuck] = await run(SEND_AT_ZERO, notes, early, 2, undefined, both);
+      // What is left is the first note's tail; the second note, past the reset, adds none.
+      expect(rms(stuck, 1.75, 1.95)).toBeGreaterThan(1e-4);
+      expect(rms(tail, 1.75, 1.95)).toBeLessThan(rms(stuck, 1.75, 1.95) * 0.1);
+    });
+
+    it('starts driving the reverb send: what was handed out is cancelled', async () => {
+      expect(await tailOf(neither, [SEND_AT_ZERO, both])).toBe(0);
+    });
+
+    describe('a kept change with a ramp', () => {
+      const startsAt = (mix: number): EffectSpec => ({ modulation: { ...CHANNEL_CHORUS, mix } });
+      const ramped = (sampler: Sampler) => {
+        sampler.setChannelSends('a', { chorus: 127 }, { at: BEAT, ramp: 0.4 });
+      };
+
+      it('starts from the edited level at the beat, not from the old one', async () => {
+        const [left, right] = await run(
+          startsAt(0.1),
+          [[0.05, 1.9]],
+          ramped,
+          2,
+          editTo(startsAt(0.25), both),
+          both,
+        );
+        const [refLeft, refRight] = await run(
+          startsAt(0.25),
+          [[0.05, 1.9]],
+          ramped,
+          2,
+          undefined,
+          both,
+        );
+        const ratio = side(left, right, 0.61, 0.65) / side(refLeft, refRight, 0.61, 0.65);
+        expect(ratio).toBeGreaterThan(0.85);
+        expect(ratio).toBeLessThan(1.15);
+      });
+
+      it('starts a later ramp from the value the kept change left', async () => {
+        const first = (sampler: Sampler) => {
+          sampler.setChannelSends('a', { chorus: 127 }, { at: BEAT });
+        };
+        const later = (sampler: Sampler) => [
+          {
+            at: 0.5,
+            run: () => {
+              sampler.setChannelSends('a', { chorus: 0 }, { at: 1.0, ramp: 0.4 });
+            },
+          },
+        ];
+        const edited = (sampler: Sampler) => [
+          ...editTo(startsAt(0.25), both)(sampler),
+          ...later(sampler),
+        ];
+        const [left, right] = await run(startsAt(0.1), [[0.05, 1.9]], first, 2, edited, both);
+        const [refLeft, refRight] = await run(startsAt(0.1), [[0.05, 1.9]], first, 2, later, both);
+        const ratio = side(left, right, 1.1, 1.3) / side(refLeft, refRight, 1.1, 1.3);
+        expect(ratio).toBeGreaterThan(0.85);
+        expect(ratio).toBeLessThan(1.15);
+      });
+    });
+
+    it('cancels the change when the file starts driving a part at the same level', async () => {
+      expect(await chorusOf(neither, [CHORUS_AT_ZERO, both])).toBe(0);
+    });
   });
 
   it('renders a send held at 0 exactly as no send', async () => {

@@ -188,19 +188,13 @@ const modulation: StageDef<Params<'modulation'>> = {
     lfo.connect(swingRight).connect(right.delayTime);
     lfo.start();
     const nodes = [head, tail, dry, wet, splitter, merger, left, right, swingLeft, swingRight];
-    let starting = params.mix;
     return {
       head,
       tail,
       mix,
       update: (next) => {
-        // A change handed out before this one must not land over it (a preset chosen mid-song), but
-        // only when the starting level moved: any other edit leaves the beats' changes in place.
-        if (next.mix !== starting) {
-          starting = next.mix;
-          mix.cancelAfter(context.currentTime);
-          mix.set(next.mix);
-        }
+        // The mix lane is the chain's to move: what happens to the changes handed out ahead
+        // depends on who owns the part (see `EffectsChain.apply`).
         smooth(lfo.frequency, next.rate, context);
         smooth(swingLeft.gain, next.depth, context);
         smooth(swingRight.gain, -next.depth, context);
@@ -345,6 +339,8 @@ export class EffectsChain {
     slot: BypassSlot;
   }[] = [];
   readonly #modulation: Stage<Params<'modulation'>>;
+  #drivenMix = false;
+  #startMix: number | undefined;
   readonly #nodes: GainNode[];
   readonly #context: BaseAudioContext;
   readonly #impulses: ImpulseBank;
@@ -400,8 +396,31 @@ export class EffectsChain {
     return this.#stages.filter(({ changes }) => changes(spec)).length;
   }
 
-  /** Moves every stage to `spec`; a fresh chain passes `immediate`, as the strip fades it in. */
-  apply(spec: EffectSpec, immediate = false): void {
+  /**
+   * Moves every stage to `spec`; a fresh chain passes `immediate`, as the strip fades it in.
+   * `drivenMix` says the file drives the chorus mix, so a beat's change moves it. A change handed
+   * out ahead is kept only while the file drove the mix before and still does, whatever the edit
+   * does to the starting level (it becomes the new baseline and the change lands on top); when
+   * ownership moves either way, or the file never drove the part, what was handed out is cancelled.
+   */
+  apply(spec: EffectSpec, immediate = false, drivenMix = false): void {
+    const lane = this.#modulation.mix;
+    const level = spec.modulation?.mix;
+    if (lane && level !== undefined) {
+      const ownership = drivenMix !== this.#drivenMix;
+      if (ownership || level !== this.#startMix) {
+        // Kept only while the file drove the mix before and after: the level moves under what is
+        // pending. Otherwise the level is set over a clean lane, also when ownership moved at an
+        // equal level, so a change that already landed does not stay on a part the file left.
+        if (drivenMix && this.#drivenMix) lane.rebase(level);
+        else {
+          lane.cancelAfter(this.#context.currentTime);
+          lane.set(level);
+        }
+      }
+    }
+    this.#startMix = level;
+    this.#drivenMix = drivenMix;
     for (const { apply } of this.#stages) apply(spec, this.#context, this.#impulses, immediate);
   }
 

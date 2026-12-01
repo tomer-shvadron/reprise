@@ -4,7 +4,7 @@ import { EffectsChain } from '../effects/chain';
 import { WahPedal } from '../effects/wah';
 import type { WahState } from '../wah-lane';
 import { INLINE_STAGES } from '../effects/presets';
-import type { EffectSpec } from '../effects/presets';
+import type { EffectSpec, MixSends } from '../effects/presets';
 import { ImpulseBank } from '../effects/reverb-bus';
 import {
   PARAM_SMOOTHING,
@@ -18,6 +18,9 @@ import type { Target } from '../effects/scheduled-value';
 
 /** A send at zero this long is disconnected, its fade-out long done. */
 const SEND_IDLE_SECONDS = 0.1;
+
+/** No part of the strip is driven by the file's beats. */
+const NOT_DRIVEN: MixSends = { reverb: false, chorus: false };
 
 /** What a strip needs to build effects; the sampler shares one bank and one reverb bus. */
 export interface StripEffects {
@@ -65,13 +68,14 @@ export class ChannelStrip {
   readonly #effects: StripEffects;
   readonly #slot: BypassSlot;
   #chain: EffectsChain | undefined;
-  #spec = '{}';
+  #spec = JSON.stringify([{}, NOT_DRIVEN]);
   #send: GainNode | undefined;
   #sendLane: ScheduledValue | undefined;
   /** Whether the send stays connected, at 0 too: the file's reverb drives it. */
   #sendHeld = false;
   #sendLevel = 0;
   #sendWasHeld = false;
+  #sendDriven = false;
   #wah: WahPedal | undefined;
   #previewWah: WahPedal | undefined;
 
@@ -174,30 +178,30 @@ export class ChannelStrip {
    * and an idle path is disconnected after it), and sets the reverb send. A spec with no insert
    * stage leaves the direct connection alone, which is bit-identical to a strip with no effects.
    */
-  setEffects(spec: EffectSpec | undefined): void {
-    const key = JSON.stringify(spec ?? {});
+  setEffects(spec: EffectSpec | undefined, driven: MixSends = NOT_DRIVEN): void {
+    const key = JSON.stringify([spec ?? {}, driven]);
     if (key === this.#spec) return;
     this.#spec = key;
     const inline = spec !== undefined && INLINE_STAGES.some((stage) => spec[stage] !== undefined);
     if (spec && inline) {
       if (this.#chain && this.#chain.stagesChangedBy(spec) <= 1) {
         // One stage's switch is its own crossfade.
-        this.#chain.apply(spec);
+        this.#chain.apply(spec, false, driven.chorus);
       } else {
         // A preset change moves several stages whose levels differ mid-fade: cross over from the
         // old chain to a new one, built only here, when the slot asks for it.
-        this.#slot.set(() => this.#build(spec), false, true);
+        this.#slot.set(() => this.#build(spec, driven.chorus), false, true);
       }
     } else if (this.#chain) {
       this.#chain = undefined;
       this.#slot.set(undefined);
     }
-    this.#setSend(spec?.reverb?.send ?? 0, spec?.reverb !== undefined);
+    this.#setSend(spec?.reverb?.send ?? 0, spec?.reverb !== undefined, driven.reverb);
   }
 
-  #build(spec: EffectSpec): Path {
+  #build(spec: EffectSpec, drivenMix: boolean): Path {
     const chain = new EffectsChain(this.#context, this.#effects.impulses(), this.#effects.defer);
-    chain.apply(spec, true);
+    chain.apply(spec, true, drivenMix);
     this.#chain = chain;
     return {
       head: chain.input,
@@ -209,13 +213,20 @@ export class ChannelStrip {
   }
 
   /** `hold` keeps the send connected at 0, for a track whose beats raise it later. */
-  #setSend(level: number, hold: boolean): void {
+  #setSend(level: number, hold: boolean, driven: boolean): void {
     let moved = level !== this.#sendLevel || hold !== this.#sendWasHeld;
+    // Ownership: the file drove the send before and still does, so a beat's change handed out
+    // ahead stays and an edited level is only the new baseline under it.
+    const ownership = driven !== this.#sendDriven;
+    const keep = driven && this.#sendDriven;
+    this.#sendDriven = driven;
     this.#sendLevel = level;
     this.#sendWasHeld = hold;
     this.#sendHeld = level > 0 || hold;
     if (this.#sendHeld) {
+      let created = false;
       if (!this.#send) {
+        created = true;
         const send = this.#context.createGain();
         send.gain.value = 0;
         this.#panner.connect(send);
@@ -224,16 +235,23 @@ export class ChannelStrip {
         this.#sendLane = new ScheduledValue(this.#context, [{ param: send.gain }], 0);
         moved = true;
       }
-      // A beat's change handed out before this one must not land over it (a preset chosen mid-song),
-      // but an edit that leaves the send as it was keeps them (#542: a 0.5 s window holds more).
-      if (moved) {
-        this.#sendLane?.cancelAfter(this.#context.currentTime);
-        this.#sendLane?.set(level);
+      // A beat's change handed out ahead must not land when the file stops or starts driving the
+      // send (a preset chosen mid-song), whatever the level, and the level is set again then, so a
+      // change that already landed does not stay. While the file keeps driving it they stay
+      // (#542: a 0.5 s window holds more), over the edited level.
+      if (created) this.#sendLane?.set(level);
+      else if (moved || ownership) {
+        if (keep) this.#sendLane?.rebase(level);
+        else {
+          this.#sendLane?.cancelAfter(this.#context.currentTime);
+          this.#sendLane?.set(level);
+        }
       }
       return;
     }
     const send = this.#send;
     if (!send) return;
+    this.#sendLane?.cancelAfter(this.#context.currentTime);
     this.#sendLane?.set(0);
     this.#effects.defer(this.#context.currentTime + SEND_IDLE_SECONDS, () => {
       if (this.#send !== send || this.#sendHeld) return;

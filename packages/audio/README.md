@@ -826,12 +826,28 @@ chorus stage at mix 0, a reverb send held connected at 0. A mid-song change is t
 only (`sampler.setChannelSends`, through a `ScheduledValue`), with no graph work during playback;
 files with no such change build and schedule exactly what they did before. Changes are replayed
 at a run start and a loop wrap like volume and pan, and cancelled by `cancelAfter` on a stop,
-pause or seek. A gap, not engineered around: a settings toggle during playback
-(`setChannelEffects(true)`, a bypass toggled off) brings the stage back at the track's starting
-values, and the change in effect is heard again at the next run start, seek or loop wrap.
-An edit during playback cancels a part's handed-out changes (up to the 0.5 s window of them) only
-when that part's starting level changes, as a preset taking it over does: a strip's reverb send and
-a chorus stage keep theirs when the edit moves something else (#542).
+pause or seek. An edit during playback decides what happens to a part's handed-out changes (up to
+the 0.5 s window of them) by who owns the part (#555): `setEffects` takes which parts the file drives
+(`trackEffectsOf`'s `sends`, internal to the sampler), and a strip's reverb send and a chorus stage
+keep their changes only while the file drove the part before the edit and drives it after; an edited
+level is then the new baseline and the change lands on top of it, at its time. When ownership moves
+either way (a preset taking the part over, the switch or a bypass dropping it, the file taking it
+back), or the part is not file-driven, what was handed out is cancelled, whatever the new level.
+A kept change over an edited level is re-issued through `ScheduledValue.rebase`, so a ramp starts
+from the new level and a later ramp from the value the kept change left. Open gap: when a part
+_becomes_ file-driven during playback, its changes handed out ahead are lost, and so is the value
+the beats before the playhead had given it: a bypass toggled off, `setChannelEffects(true)`, a
+preset removed, an `allTracks` change on another track that gives this part to the file. The part
+sits at the track's starting level until the next run start, seek or loop wrap. A move of
+ownership sets the level again, so a change that had already landed does not stay on a part the
+file left. One more case of the same family: a level edit replaces a beat change already in effect,
+since the lane cannot tell a beat's change from a baseline (a step to 0.4 that landed becomes the
+edited 0.25, and a ramp under way holds and then ends at the edited level); the edited level is
+heard until that part's next change, a seek, a loop wrap or a stop and play. Keeping pending
+changes across these cannot work (a bypassed chorus path is disposed and rebuilt with a fresh lane,
+a send's lane is dropped after 0.1 s, and nothing is handed out while the part is not driven); the
+fix, for all of them, is the scheduler's re-plan of #547, which restores the settled mix at the playhead and
+re-issues the window.
 
 **Level step.** A voice is mono and the chorus stage's head is stereo, and a `StereoPannerNode`
 pans mono at about -3 dB per side where stereo input passes through at centre. A strip through

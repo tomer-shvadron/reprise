@@ -1250,6 +1250,28 @@ describe('Beat.mix reverb and chorus', () => {
       expect(side(buffer, barStart(1) + 0.3, barStart(2) - 0.05)).toBeGreaterThan(1e-3);
     });
 
+    it('lands the chorus change over an edited level of the part it drives (#555)', async () => {
+      const song = mixed([{ chorus: 20 }], { mix: CHORUS });
+      const level = (buffer: AudioBuffer) => side(buffer, barStart(1) + 0.3, barStart(2) - 0.05);
+      const edited = await editAt(
+        song,
+        (current) =>
+          applyCommand(
+            current,
+            setTrackProperties({ trackId: trackOf(current) }, { channel: { chorus: 40 } }),
+          ).score,
+      );
+      const { engine, render } = await setup({ seconds: 4 });
+      await engine.load(song, GM);
+      engine.play();
+      const steady = await render();
+      engine.dispose();
+      // The edit sat 0.35 s before the beat, inside the hand-out window: the change still lands.
+      expect(0.35).toBeLessThan(SCHEDULER_LOOKAHEAD);
+      expect(level(steady)).toBeGreaterThan(1e-3);
+      expect(level(edited) / level(steady)).toBeGreaterThan(0.9);
+    });
+
     it('keeps a reverb change when the edit moves only the chorus level', async () => {
       const song = mixed([{ chorus: 20 }], { mix: { reverb: { value: 127 } } });
       const { engine, render, live } = await setup({ seconds: 4 });

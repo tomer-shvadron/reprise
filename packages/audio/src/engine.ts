@@ -511,7 +511,7 @@ export function createAudioEngine(options: AudioEngineOptions): AudioEngine {
         sends.get(track.id),
       );
       fileSends.set(track.id, driven);
-      sampler.setEffects(track.id, spec);
+      sampler.setEffects(track.id, spec, driven);
     }
   }
 
