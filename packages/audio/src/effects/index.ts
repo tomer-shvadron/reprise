@@ -1,5 +1,7 @@
 export { DRIVE_CURVES } from './curves';
 export type { DriveCurve } from './curves';
+export { beatSendsOf } from './mix-sends';
+export type { BeatSends } from './mix-sends';
 export { CABINETS } from './impulses';
 export type { CabinetId } from './impulses';
 export {

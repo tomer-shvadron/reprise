@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { Sampler } from '../sampler/sampler';
 import type { SamplerTrack } from '../sampler/sampler';
 import { offline, peak, rms, sineInstrument } from '../sampler/test/offline';
-import { EFFECT_PRESETS, channelEffects } from './presets';
+import { CHANNEL_CHORUS, EFFECT_PRESETS, channelEffects } from './presets';
 import type { EffectSpec } from './presets';
 import { ManualDefer, render } from './test/measure';
 
@@ -67,5 +67,165 @@ describe('channel reverb and chorus on a GM-tier strip', () => {
     // covers; the knee is where the master ceiling would start to bend the signal.
     expect(top).toBeLessThan(peak(reference, 0, 1.6) * 10 ** (3 / 20));
     expect(top).toBeLessThan(10 ** (-1 / 20));
+  });
+});
+
+describe("a beat's reverb and chorus changes on a prebuilt strip", () => {
+  const CHORUS_AT_ZERO: EffectSpec = { modulation: { ...CHANNEL_CHORUS, mix: 0 } };
+  const SEND_AT_ZERO: EffectSpec = { reverb: { send: 0 } };
+
+  const side = (left: Float32Array, right: Float32Array, from: number, to: number) => {
+    let max = 0;
+    for (let i = Math.round(from * 44_100); i < Math.round(to * 44_100); i += 1) {
+      max = Math.max(max, Math.abs((left[i] ?? 0) - (right[i] ?? 0)));
+    }
+    return max;
+  };
+
+  /** Notes `[when, release]` through a strip built from `spec`; `schedule` moves its sends. */
+  async function run(
+    spec: EffectSpec | undefined,
+    notes: readonly (readonly [number, number])[],
+    schedule: (sampler: Sampler) => void = () => undefined,
+    seconds = 2,
+    actions: (sampler: Sampler) => readonly { at: number; run: () => void }[] = () => [],
+  ) {
+    const context = offline(seconds);
+    const manual = new ManualDefer();
+    const sampler = new Sampler(context, { defer: manual.defer });
+    sampler.addTrack(strip, sineInstrument());
+    if (spec) sampler.setEffects('a', spec);
+    for (const [when, release] of notes) {
+      sampler.noteOn('a', { key: 69, velocity: 60, when })?.release(release);
+    }
+    schedule(sampler);
+    const buffer = await render(context, manual, actions(sampler));
+    sampler.dispose();
+    return [buffer.getChannelData(0), buffer.getChannelData(1)] as const;
+  }
+
+  it('moves the chorus at the beat: no side signal before, some after', async () => {
+    const [left, right] = await run(CHORUS_AT_ZERO, [[0.05, 1.9]], (sampler) => {
+      sampler.setChannelSends('a', { chorus: 127 }, { at: 0.6 });
+    });
+    expect(side(left, right, 0.1, 0.55)).toBe(0);
+    expect(side(left, right, 0.7, 1.9)).toBeGreaterThan(1e-3);
+  });
+
+  it('moves the reverb send at the beat: no tail from a note before, a tail from one after', async () => {
+    const [left] = await run(
+      SEND_AT_ZERO,
+      [
+        [0.05, 0.2],
+        [0.7, 0.8],
+      ],
+      (sampler) => {
+        sampler.setChannelSends('a', { reverb: 127 }, { at: 0.6 });
+      },
+    );
+    expect(rms(left, 0.3, 0.55)).toBe(0);
+    expect(rms(left, 1.0, 1.9)).toBeGreaterThan(1e-4);
+  });
+
+  it('glides a ramped change: about half the final side level at the middle of the ramp', async () => {
+    const ramp = (cancel?: number) =>
+      run(CHORUS_AT_ZERO, [[0.05, 1.95]], (sampler) => {
+        sampler.setChannelSends('a', { chorus: 127 }, { at: 0.1, ramp: 0.8 });
+        if (cancel !== undefined) sampler.strip('a')?.cancelAfter(cancel);
+      });
+    const [left, right] = await ramp();
+    // One LFO period (1.25 s) apart, so both windows see the same sweep phase.
+    const middle = side(left, right, 0.48, 0.52);
+    const end = side(left, right, 1.73, 1.77);
+    expect(middle / end).toBeGreaterThan(0.4);
+    expect(middle / end).toBeLessThan(0.6);
+
+    // A cut midway keeps what was reached up to it, and the change itself is not undone.
+    const [cutLeft, cutRight] = await ramp(0.5);
+    expect(side(cutLeft, cutRight, 0.2, 0.45)).toBeCloseTo(side(left, right, 0.2, 0.45), 6);
+    expect(side(cutLeft, cutRight, 1.0, 1.9)).toBeGreaterThan(0);
+  });
+
+  it('drops a change scheduled after a cut, for the chorus and the reverb', async () => {
+    // `cancelAfter` on the strip, not `allNotesOff`, which would also stop the notes.
+    const cut = (sampler: Sampler) => {
+      sampler.setChannelSends('a', { chorus: 127, reverb: 127 }, { at: 0.6 });
+      sampler.strip('a')?.cancelAfter(0.4);
+    };
+    const [left, right] = await run(CHORUS_AT_ZERO, [[0.05, 1.9]], cut);
+    expect(rms(left, 0.2, 1.9)).toBeGreaterThan(1e-3);
+    expect(side(left, right, 0.1, 1.9)).toBe(0);
+    const [tail] = await run(
+      SEND_AT_ZERO,
+      [
+        [0.05, 0.2],
+        [0.7, 0.8],
+      ],
+      cut,
+    );
+    expect(rms(tail, 1.0, 1.9)).toBe(0);
+  });
+
+  it('holds the values of a spec chosen after a change was scheduled', async () => {
+    // A preset chosen mid-song while a beat's change is already handed out: the later spec wins.
+    const chosen: EffectSpec = {
+      modulation: { ...CHANNEL_CHORUS, mix: 0.1 },
+      reverb: { send: 0.1 },
+    };
+    const early = (sampler: Sampler) => {
+      sampler.setChannelSends('a', { chorus: 127, reverb: 127 }, { at: 0.6 });
+    };
+    const switchAt = (sampler: Sampler) => [
+      {
+        at: 0.3,
+        run: () => {
+          sampler.setEffects('a', chosen);
+        },
+      },
+    ];
+    const notes = [[0.05, 1.9]] as const;
+    const [left, right] = await run(CHORUS_AT_ZERO, notes, early, 2, switchAt);
+    const [steadyLeft, steadyRight] = await run(chosen, notes);
+    const switched = side(left, right, 1.0, 1.9);
+    expect(switched).toBeGreaterThan(1e-4);
+    // Not the file's 127 (a mix of 0.4): the chosen 0.1 holds, as if nothing had been scheduled.
+    expect(switched / side(steadyLeft, steadyRight, 1.0, 1.9)).toBeGreaterThan(0.9);
+    expect(switched / side(steadyLeft, steadyRight, 1.0, 1.9)).toBeLessThan(1.1);
+
+    const tailOf = (data: Float32Array) => rms(data, 1.0, 1.9);
+    const brief = [[0.7, 0.8]] as const;
+    const [moved] = await run(SEND_AT_ZERO, brief, early, 2, switchAt);
+    const [steady] = await run(chosen, brief);
+    expect(tailOf(moved) / tailOf(steady)).toBeGreaterThan(0.9);
+    expect(tailOf(moved) / tailOf(steady)).toBeLessThan(1.1);
+  });
+
+  it('renders a send held at 0 exactly as no send', async () => {
+    const [bare] = await run(undefined, [[0.05, 0.2]]);
+    const [held] = await run(SEND_AT_ZERO, [[0.05, 0.2]]);
+    expect(Array.from(held)).toEqual(Array.from(bare));
+  });
+
+  it('has no side signal from a chorus stage held at 0', async () => {
+    const [left, right] = await run(CHORUS_AT_ZERO, [[0.05, 1.9]]);
+    expect(side(left, right, 0.1, 1.9)).toBe(0);
+  });
+
+  it('ignores a send or chorus change on a strip with neither built', async () => {
+    const [bare] = await run(undefined, [[0.05, 0.2]]);
+    const [moved] = await run(undefined, [[0.05, 0.2]], (sampler) => {
+      sampler.setChannelSends('a', { chorus: 127, reverb: 127 }, { at: 0.02 });
+    });
+    expect(Array.from(moved)).toEqual(Array.from(bare));
+  });
+
+  it('pins the level step of the chorus stage at mix 0 against the direct path', async () => {
+    const [bare] = await run(undefined, [[0.05, 1.9]]);
+    const [staged] = await run(CHORUS_AT_ZERO, [[0.05, 1.9]]);
+    const step = 20 * Math.log10(rms(staged, 0.5, 1.5) / rms(bare, 0.5, 1.5));
+    // A mono voice pans at about -3 dB per side, the stage's stereo head passes it through at
+    // unity: the stage is about 3 dB louder with nothing mixed in. Not compensated; see the README.
+    // Measured 3.01 dB, the equal-power pan law's 1/sqrt(2).
+    expect(step).toBeCloseTo(3.01, 1);
   });
 });

@@ -9,10 +9,13 @@ import {
   EFFECT_STAGES,
   REVERB_SEND_AT_FULL,
   channelEffects,
+  chorusMixOf,
   effectSpecOf,
   presetFamilyOf,
   resolveEffects,
+  reverbSendOf,
   stagesOf,
+  trackEffectsOf,
 } from './presets';
 import type { EffectFamily } from './presets';
 
@@ -203,6 +206,101 @@ describe('effectSpecOf', () => {
     });
     expect(effectSpecOf(track(), context, new Set(['modulation']))).toEqual({
       reverb: cc.reverb,
+    });
+  });
+});
+
+describe('reverbSendOf and chorusMixOf', () => {
+  it('are the SF2 figures at 127 and 0 at 0', () => {
+    expect(reverbSendOf(127)).toBeCloseTo(0.2, 12);
+    expect(chorusMixOf(127)).toBeCloseTo(0.4, 12);
+    expect(reverbSendOf(0)).toBe(0);
+    expect(chorusMixOf(0)).toBe(0);
+  });
+});
+
+describe('trackEffectsOf', () => {
+  const GM_ON = { tier: 'gm', gmTierBypass: true, channelEffects: true } as const;
+  const none = { reverb: false, chorus: false };
+  const zero = { reverb: 0, chorus: 0 };
+  /** Parts a beat raises, and parts it changes (any raise is also a change). */
+  const beats = (raises: Partial<typeof none>, changes: Partial<typeof none> = raises) => ({
+    raises,
+    changes,
+  });
+  const track = (channel = zero, sound?: { preset?: string }, program = 30) => ({
+    kind: 'fretted' as const,
+    program,
+    ...(sound ? { sound } : {}),
+    channel,
+  });
+
+  it('equals effectSpecOf, with no sends, when no beat raises one', () => {
+    for (const channel of [zero, { reverb: 100, chorus: 50 }]) {
+      expect(trackEffectsOf(track(channel), GM_ON)).toEqual({
+        spec: effectSpecOf(track(channel), GM_ON),
+        sends: none,
+      });
+    }
+  });
+
+  it('builds a chorus stage at mix 0 for a chorus change on a 0/0 track', () => {
+    expect(trackEffectsOf(track(), GM_ON, new Set(), beats({ chorus: true }))).toEqual({
+      spec: { modulation: { ...CHANNEL_CHORUS, mix: 0 } },
+      sends: { reverb: false, chorus: true },
+    });
+  });
+
+  it('holds a reverb send at 0 for a reverb change', () => {
+    expect(trackEffectsOf(track(), GM_ON, new Set(), beats({ reverb: true }))).toEqual({
+      spec: { reverb: { send: 0 } },
+      sends: { reverb: true, chorus: false },
+    });
+  });
+
+  it('drives a part a beat only turns off, without building ahead for it', () => {
+    const off = beats({}, { reverb: true, chorus: true });
+    expect(
+      trackEffectsOf(track({ reverb: 100, chorus: 100 }), GM_ON, new Set(), off).sends,
+    ).toEqual({ reverb: true, chorus: true });
+    // Nothing to turn off on a track that never has the part: nothing is built.
+    expect(trackEffectsOf(track(), GM_ON, new Set(), off)).toEqual({ spec: {}, sends: none });
+  });
+
+  it('keeps the starting level when the file also has one', () => {
+    const { spec, sends } = trackEffectsOf(
+      track({ reverb: 127, chorus: 0 }),
+      GM_ON,
+      new Set(),
+      beats({ reverb: true, chorus: true }),
+    );
+    expect(spec.reverb?.send).toBeCloseTo(0.2, 12);
+    expect(spec.modulation?.mix).toBe(0);
+    expect(sends).toEqual({ reverb: true, chorus: true });
+  });
+
+  it.each([
+    ['a named preset', GM_ON, { preset: 'keys' }],
+    ['off', GM_ON, { preset: 'off' }],
+    ['an HQ track', { ...GM_ON, tier: 'hq' as const }, undefined],
+    ['the GM bypass off', { ...GM_ON, gmTierBypass: false }, undefined],
+    ['the switch off', { ...GM_ON, channelEffects: false }, undefined],
+  ])('ignores a change under %s', (_name, context, sound) => {
+    const both = beats({ reverb: true, chorus: true });
+    const result = trackEffectsOf(track(zero, sound), context, new Set(), both);
+    expect(result.sends).toEqual(none);
+    expect(result.spec).toEqual(effectSpecOf(track(zero, sound), context));
+  });
+
+  it('drops a bypassed stage and its flag', () => {
+    const both = beats({ reverb: true, chorus: true });
+    expect(trackEffectsOf(track(), GM_ON, new Set(['reverb']), both)).toEqual({
+      spec: { modulation: { ...CHANNEL_CHORUS, mix: 0 } },
+      sends: { reverb: false, chorus: true },
+    });
+    expect(trackEffectsOf(track(), GM_ON, new Set(['modulation']), both)).toEqual({
+      spec: { reverb: { send: 0 } },
+      sends: { reverb: true, chorus: false },
     });
   });
 });

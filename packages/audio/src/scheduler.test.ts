@@ -447,4 +447,30 @@ describe('mixer changes', () => {
 
     expect(whens.map((when) => Math.round(when * 1e6) / 1e6)).toEqual([0, 0, 2, 2, 4, 4]);
   });
+
+  it('replays a reverb and chorus change at the run start with its transition stripped', () => {
+    let builder = score()
+      .tempo(120)
+      .track('guitar')
+      .bar()
+      .rest('4', {
+        mix: { chorus: { value: 90, duration: 2 }, reverb: { value: 60, duration: 1 } },
+      })
+      .rest('2')
+      .rest('4')
+      .bar();
+    builder = quarters(builder, 1);
+    const timeline = createTimeline(builder.build());
+    const run = startRun(timeline, {
+      tick: BAR,
+      time: 1,
+      pace: { kind: 'scaled', rate: 1 },
+      loop: undefined,
+      countIn: false,
+    });
+    const first = advance(timeline, run, { now: 0.5, horizon: 1.1, metronome: false });
+    expect(first.mixes.map((m) => [m.tick, m.when, m.mix])).toEqual([
+      [0, 1, { chorus: { value: 90 }, reverb: { value: 60 } }],
+    ]);
+  });
 });
