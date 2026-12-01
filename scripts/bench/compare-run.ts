@@ -4,7 +4,7 @@
  * fails on a relative slowdown. The logic lives in compare.ts.
  */
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdtempSync } from 'node:fs';
 import { cpus, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -26,62 +26,10 @@ import {
   touchesWatched,
   verdict,
   watchedPaths,
-  type Workspaces,
 } from './compare.ts';
+import { appendTo, git, readJson, workspaces } from './run-helpers.ts';
 
 const head = process.cwd();
-
-function git(cwd: string, args: string[]): string {
-  const result = spawnSync('git', args, { cwd, encoding: 'utf8' });
-  if (result.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${result.stderr}`);
-  return result.stdout.trim();
-}
-
-function readJson(path: string): unknown {
-  return JSON.parse(readFileSync(path, 'utf8'));
-}
-
-function field(json: unknown, key: string): unknown {
-  return typeof json === 'object' && json !== null ? Reflect.get(json, key) : undefined;
-}
-
-function workspaces(): Workspaces {
-  const dirs = ['packages', 'apps'].flatMap((parent) =>
-    existsSync(join(head, parent))
-      ? readdirSync(join(head, parent)).map((name) => `${parent}/${name}`)
-      : [],
-  );
-  const manifests = dirs.flatMap((dir) => {
-    const path = join(head, dir, 'package.json');
-    return existsSync(path) ? [{ dir, json: readJson(path) }] : [];
-  });
-  const byName = new Map(
-    manifests.flatMap(({ dir, json }) => {
-      const name = field(json, 'name');
-      return typeof name === 'string' ? [[name, dir] as const] : [];
-    }),
-  );
-  return new Map(
-    manifests.map(({ dir, json }) => {
-      const dependencies = ['dependencies', 'devDependencies'].flatMap((key) => {
-        const group = field(json, key);
-        if (typeof group !== 'object' || group === null) return [];
-        return Object.entries(group).flatMap(([name, range]) => {
-          const target = byName.get(name);
-          return typeof range === 'string' && range.startsWith('workspace:') && target
-            ? [target]
-            : [];
-        });
-      });
-      return [dir, dependencies];
-    }),
-  );
-}
-
-function appendTo(variable: string, text: string): void {
-  const path = process.env[variable];
-  if (path) appendFileSync(path, text);
-}
 
 function gate(rev: string): void {
   const { budgets, error } = loadBudgets(join(head, 'docs/plans/roadmap.md'), process.env);
@@ -90,7 +38,7 @@ function gate(rev: string): void {
     .filter(Boolean);
   // A table that does not parse is itself a reason to run: the comparison reports the error.
   const run =
-    error !== '' || touchesWatched(changed, watchedPaths(comparedRows(budgets), workspaces()));
+    error !== '' || touchesWatched(changed, watchedPaths(comparedRows(budgets), workspaces(head)));
   console.log(`run=${String(run)}`);
   appendTo('GITHUB_OUTPUT', `run=${String(run)}\n`);
   if (!run) {

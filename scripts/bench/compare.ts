@@ -3,7 +3,7 @@
  * reads, the verdict on a row across rounds, and the tables. Nothing here spawns a process, so
  * Node runs it before `pnpm install`.
  */
-import { CI_FACTOR, type ResolvedBudget } from './budgets.ts';
+import { CI_FACTOR, type BudgetUnit, type ResolvedBudget } from './budgets.ts';
 
 /** A row fails above this paired median ratio, and only with a delta over the minimum below. */
 export const TOLERANCE = 1.2;
@@ -38,9 +38,14 @@ export interface Verdict {
   delta: number | undefined;
   status: Status;
   rounds: { base: number | undefined; head: number | undefined }[];
+  /** What the numbers are in; `ms` unless the row says otherwise (the renderer heap is in MB). */
+  unit: BudgetUnit;
 }
 
-export type Row = Pick<ResolvedBudget, 'metric' | 'threshold'> & { floorShare?: number };
+export type Row = Pick<ResolvedBudget, 'metric' | 'threshold'> & {
+  floorShare?: number;
+  unit?: BudgetUnit;
+};
 
 export function comparedRows(budgets: readonly ResolvedBudget[]): ResolvedBudget[] {
   return budgets.filter(({ unit, assertedBy }) => unit === 'ms' && assertedBy.kind === 'bench');
@@ -134,6 +139,7 @@ export function verdict(
     ratio: medianOrUndefined(paired.map(({ ratio }) => ratio)),
     delta: medianOrUndefined(paired.map(({ delta }) => delta)),
     rounds,
+    unit: row.unit ?? 'ms',
     status: 'not measured',
   };
   // `new` means base reported other rows but not this one; an empty base is a broken base.
@@ -154,21 +160,21 @@ export function verdict(
 
 const HEADER = ['Metric', 'main', 'PR', 'Ratio', 'Delta', 'Fails above', 'Status'];
 
-const ms = (value: number | undefined): string =>
-  value === undefined ? '-' : `${value.toFixed(1)} ms`;
-const signed = (value: number | undefined): string =>
-  value === undefined ? '-' : `${value < 0 ? '-' : '+'}${Math.abs(value).toFixed(1)} ms`;
+const amount = (value: number | undefined, unit: string): string =>
+  value === undefined ? '-' : `${value.toFixed(1)} ${unit}`;
+const signed = (value: number | undefined, unit: string): string =>
+  value === undefined ? '-' : `${value < 0 ? '-' : '+'}${Math.abs(value).toFixed(1)} ${unit}`;
 const times = (value: number | undefined): string =>
   value === undefined ? '-' : `${value.toFixed(2)}×`;
 
 function cells(v: Verdict): string[] {
   return [
     v.metric,
-    ms(v.base),
-    ms(v.head),
+    amount(v.base, v.unit),
+    amount(v.head, v.unit),
     times(v.ratio),
-    signed(v.delta),
-    `×${TOLERANCE.toFixed(2)} and +${v.minDelta.toFixed(1)} ms`,
+    signed(v.delta, v.unit),
+    `×${TOLERANCE.toFixed(2)} and +${v.minDelta.toFixed(1)} ${v.unit}`,
     v.status,
   ];
 }
@@ -203,7 +209,7 @@ export function failureLines(verdicts: readonly Verdict[]): string[] {
     }
     if (v.status !== 'slower' || v.ratio === undefined || v.delta === undefined) return [];
     return [
-      `${v.metric} is ${times(v.ratio)} main (${signed(v.delta)}), over ×${TOLERANCE.toFixed(2)} and +${v.minDelta.toFixed(1)} ms. ` +
+      `${v.metric} is ${times(v.ratio)} main (${signed(v.delta, v.unit)}), over ×${TOLERANCE.toFixed(2)} and +${v.minDelta.toFixed(1)} ${v.unit}. ` +
         'A deliberate trade takes the bench:accept-slower label and a re-run of this job (docs/plans/roadmap.md#budgets).',
     ];
   });
@@ -216,7 +222,7 @@ export function acceptedLines(verdicts: readonly Verdict[]): string[] {
   return verdicts.flatMap((v) =>
     v.status === 'slower, accepted' && v.ratio !== undefined && v.delta !== undefined
       ? [
-          `${v.metric} is ${times(v.ratio)} main (${signed(v.delta)}), accepted by the bench:accept-slower label. ` +
+          `${v.metric} is ${times(v.ratio)} main (${signed(v.delta, v.unit)}), accepted by the bench:accept-slower label. ` +
             'The label stays until removed, so it accepts every later push too.',
         ]
       : [],
@@ -239,7 +245,12 @@ export function markdownSummary(
     line(['---', '---', '---', '---']),
     ...verdicts.flatMap((v) =>
       v.rounds.map((round, index) =>
-        line([v.metric, `${String(index + 1)}/${String(rounds)}`, ms(round.base), ms(round.head)]),
+        line([
+          v.metric,
+          `${String(index + 1)}/${String(rounds)}`,
+          amount(round.base, v.unit),
+          amount(round.head, v.unit),
+        ]),
       ),
     ),
   ];
@@ -306,7 +317,8 @@ export function watchedPaths(
     for (const dependency of workspaces.get(dir) ?? []) visit(dependency);
   };
   for (const { assertedBy, metric } of rows) {
-    if (assertedBy.kind !== 'bench') continue;
+    // A renderer row (e2e) watches its whole workspace like a bench row; only its file differs.
+    if (assertedBy.kind !== 'bench' && assertedBy.kind !== 'e2e') continue;
     const override = overrides[metric];
     if (override) for (const path of override) own.add(path);
     else visit(assertedBy.path.split('/').slice(0, 2).join('/'));
