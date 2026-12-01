@@ -48,6 +48,7 @@ import { detectKeyboardPlatform } from './keyboard';
 import { startPlayhead, type PlayheadDriver } from './playhead-driver';
 import type { AppServices } from './services';
 import { useAppServices } from './services-context';
+import { useLayoutResult } from './use-layout-result';
 import { useCommand } from './use-command';
 import { useSetting } from './use-setting';
 
@@ -130,9 +131,10 @@ function FollowButton() {
   );
 }
 
-function PlayingScore({ result, label }: { result: LayoutResult; label: string }) {
+function PlayingScore({ label }: { label: string }) {
   const services = useAppServices();
   const { document, playback, selection, ui } = services;
+  const result = useLayoutResult();
   const score = useStore(document, (state) => state.score);
   const zoom = useStore(ui, selectScoreZoom);
   const practising = useStore(ui, (state) => state.practiceMode.on);
@@ -322,7 +324,6 @@ function PlayingScore({ result, label }: { result: LayoutResult; label: string }
           <WordField />
           <SelectionPill
             view={handle}
-            layout={result}
             zoom={zoom}
             dragging={preview !== undefined || (editing && areaDragging)}
             edit={edit}
@@ -367,5 +368,5 @@ export function ScorePane({ hint }: { hint: ReactNode }) {
     );
   }
   const name = title?.trim() ? title : (fileName ?? 'Untitled');
-  return <PlayingScore result={result} label={`Score: ${name}`} />;
+  return <PlayingScore label={`Score: ${name}`} />;
 }

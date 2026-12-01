@@ -65,7 +65,7 @@ interface InstrumentSink {
   mix?(event: MixEvent): void; // a beat's mixer change, rests and tied continuations included
   hit?(event: HitEvent): void; // a beat's golpe, rests and tied continuations included
   wah?(event: WahEvent): void; // a fretted track's wah pedal changing state, a run's start included
-  allNotesOff(when: number): void;
+  allNotesOff(when: number): void; // cancels a strip's volume, pan, reverb send and chorus mix changes after `when`
   dispose?(): void;
 }
 interface NoteEvent {
@@ -268,7 +268,10 @@ decode rejects the `load` that started it.
 
 **The channel baseline.** A beat's mixer change must not outlive the run it played in, so the
 engine puts every strip back on its track's program and channel, with the user's overrides on
-top, as each run starts, on every `stopped`, and at each loop wrap (scheduled at the wrap's time).
+top, as each run starts, on every `stopped`, and at each loop wrap (scheduled at the wrap's time). The
+baseline covers the two sends too: a file-driven strip goes back to `track.channel.reverb` and
+`track.channel.chorus`, and `allNotesOff` cancels a send's and a chorus mix's scheduled changes
+like a volume's.
 
 `debugAudioEngine(engine)`, from the test-only `@reprise/audio/testing` entry, returns the live
 objects (`context`, `sampler`, `source`, `bank`, `transport`, and `assignments`, the loaded pack
@@ -339,8 +342,7 @@ assignments by track); it is not part of the contract.
 
 ### Known gaps
 
-- A beat's `Beat.mix` reverb and chorus are not played, and the soundfont's per-zone
-  `reverbEffectsSend` / `chorusEffectsSend` generators are parsed but unused.
+- The soundfont's per-zone `reverbEffectsSend` / `chorusEffectsSend` generators are parsed but unused.
 - The memory setting has no screen yet: `setMemoryBudget` is applied from the persisted preference (`installTransport`), the status bar only reads `memory`, and the Sounds screen's control is WP-094 PR C.
 - `previewNote` of a sample not yet decoded requests its decode (a miss) and starts the note when
   the sample is resident, unless that takes over 500 ms, when the note is dropped; a newer preview on the same string (or key), a stop, `removeTrack` or `dispose` cancels it. Previews choke only previews (#204).
@@ -810,6 +812,32 @@ RSE ignores them. `effectSpecOf(track, context, bypassed)` is the single resolut
 `setStageBypass` drops the `reverb` or `modulation` part like a preset's. A channel edit is
 timeline-neutral, so it re-resolves with no rebuild.
 
+A beat's `Beat.mix` reverb and chorus (#516) move the same two sends during playback, by the same
+rule and per part: a change moves a track's reverb send only where the file's reverb drives that
+track's send, and its chorus mix only where the file's chorus drives its stage. A named preset
+(`off` included), an HQ track, a GM track with the bypass off, the switch off, or a bypassed
+`reverb` or `modulation` stage all mean the change is ignored for that track and that part.
+`trackEffectsOf` returns the spec and which parts are file-driven. A per-track scan
+(`beatSendsOf`, memoised per `Track`, so an edit rescans only the tracks it replaced) finds the
+tracks whose beats raise a part above 0 and those whose beats change it to any value (a change to 0
+included: a track at chorus 100 that a beat turns off follows it), an `allTracks` change counting for
+every track; for a raise the stage and the send are **built ahead**, at load, even at a starting level of 0: a
+chorus stage at mix 0, a reverb send held connected at 0. A mid-song change is then automation
+only (`sampler.setChannelSends`, through a `ScheduledValue`), with no graph work during playback;
+files with no such change build and schedule exactly what they did before. Changes are replayed
+at a run start and a loop wrap like volume and pan, and cancelled by `cancelAfter` on a stop,
+pause or seek. A gap, not engineered around: a settings toggle during playback
+(`setChannelEffects(true)`, a bypass toggled off) brings the stage back at the track's starting
+values, and the change in effect is heard again at the next run start, seek or loop wrap.
+
+**Level step.** A voice is mono and the chorus stage's head is stereo, and a `StereoPannerNode`
+pans mono at about -3 dB per side where stereo input passes through at centre. A strip through
+the chorus stage is therefore 3.01 dB louder than the direct path even at `mix` 0 (measured and
+pinned in `channel-effects.test.ts`). It already held for #235's channel chorus and the `clean`
+preset; with #516 it also holds from bar 1 for a track whose chorus starts at 0 but that a beat
+raises later. It is not compensated: the same stage serves presets whose level `chain.test.ts`
+pins.
+
 ### Switching, bypass and idle paths
 
 - One primitive, `BypassSlot`: a dry connection that is always there, and processing paths
@@ -1191,6 +1219,7 @@ quotes.
 | `Beat.grace`                                         | Played by the sink with their own effects: grace notes `before` end on the beat (squeezed into a quarter note, the scheduler's lead); on-beat ones start on it and delay the main note (squeezed into half the beat).                                                                                                                                                                                                                                                                                                                                                                            |
 | `tie`                                                | The scheduler folds the chain into the origin, and the links' effects play on the origin's voice from their own onsets: see Tied links.                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `Beat.mix` volume, pan                               | From `mix`, scheduled on the strip at the beat (`setTrack(..., { at, ramp })`), a linear glide over `duration` quarter notes when given; `allTracks` applies it to every track. Rests and tied continuations included.                                                                                                                                                                                                                                                                                                                                                                           |
+| `Beat.mix` reverb, chorus                            | From `mix`, scheduled on the strip at the beat (`setChannelSends(..., { at, ramp })`), a linear glide over `duration` quarter notes when given; `allTracks` applies it to every track. Only where the file drives that send (see Channel reverb and chorus), the stage and send built ahead at load; replayed at a run start and a loop wrap, cancelled on a stop, pause or seek.                                                                                                                                                                                                                |
 | `Beat.mix` program                                   | From `mix`, the track's instrument switches at the beat (`setInstrument(..., at)`) to the sink's `instrumentOf(track, program)`; notes already sounding keep theirs. Rests and tied continuations included; replayed at a run start.                                                                                                                                                                                                                                                                                                                                                             |
 
 ### Tied links
