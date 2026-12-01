@@ -66,6 +66,7 @@ interface InstrumentSink {
   hit?(event: HitEvent): void; // a beat's golpe, rests and tied continuations included
   wah?(event: WahEvent): void; // a fretted track's wah pedal changing state, a run's start included
   allNotesOff(when: number): void; // cancels a strip's volume, pan, reverb send and chorus mix changes after `when`
+  cancelFrom?(when: number): void; // cancels what is handed out and not yet due, for a re-plan; see below
   dispose?(): void;
 }
 interface NoteEvent {
@@ -76,6 +77,7 @@ interface NoteEvent {
   beatIndex: number;
   note: Note;
   when: number; // AudioContext time of the onset, >= currentTime at the call
+  due: number; // AudioContext time the note is handed out for: `when` less its grace notes' lead, never after `when`
   duration: number; // seconds to the release, ties folded in, at the tempo when scheduled
   playbackTick: number; // PlaybackPosition.playbackTick of the onset
   durationTicks: number; // the same length in ticks
@@ -165,7 +167,22 @@ interface MixEvent {
   every mixer change scheduled after `when` (a strip's volume and pan, a program change): the
   scheduler sends each again when playback reaches its beat. It is called with
   `when = currentTime` on pause, stop and seek.
-- `MetronomeSink` (`click(when, accent, subdivision?)`, `silence(when)`, `setVolume(volume)`) is the same
+- `cancelFrom(when)` (optional, #547) cancels what the scheduler has handed out and is not yet
+  due, so it can hand it out again: a `NoteEvent` by `due`, a `HitEvent`, `MixEvent` or
+  `WahEvent` by `when`, whole events, never a note already sounding. The caller keeps
+  `when >= currentTime`; a sink takes an earlier `when` as now. A mixer, send or chorus ramp
+  moving at `when` runs on to its written end, and the state the cancelled events left is undone:
+  a legato carry into a cancelled note ends at its carry point (the voice's tails after it are
+  withdrawn), chains held for a target and handovers set by a cancelled note are dropped, a
+  handover a cancelled hammer-on took is put back, and the wah pedal is tracked as of `when`.
+  Sending the same events again guarantees that no note is doubled, dropped or cut and each
+  event is heard once, not that it sounds as if never sent. Documented differences: a slide
+  pair across the cut becomes a note and a struck note; round-robin counters have advanced; a
+  choke or steal a cancelled note placed on a kept voice stays. Nothing in the transport calls
+  it yet (part B of #547); a sink without it keeps today's behaviour.
+- `MetronomeSink` (`click(when, accent, subdivision?)`, `silence(when)`, `setVolume(volume)`, and
+  the optional `cancelClicksFrom(when)`, which cancels the clicks that start at or after `when`
+  and never one sounding, with the same `when >= currentTime` precondition) is the same
   idea for the metronome and the count-in; `ClickSynth` is the built-in one. **Route it through
   the sampler's master bus**, `new ClickSynth(context, sampler.master.input)`: the bus's limiter
   delays everything through it by about 6 ms (see the sampler's "limiter" note), so a click sent

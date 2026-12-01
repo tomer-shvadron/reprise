@@ -366,3 +366,19 @@ describe('Sampler.cancelFrom', () => {
     expect(toneLevel(data, 1320, 1.1, 1.4)).toBeLessThan(0.005);
   });
 });
+
+describe('a cut before the context time is taken as now', () => {
+  it('leaves a note sounding at now whole and cancels one still to come', async () => {
+    const { context, sink } = setup(2);
+    sink.noteOn(event(N1, 0.1, { duration: 1.2 }));
+    sink.noteOn(event(N3, 0.8, { duration: 0.4 }));
+    void context.suspend(0.3).then(() => {
+      // 0.1 is before the context's 0.3: without the clamp the sounding N1 would be cancelled.
+      sink.cancelFrom?.(0.1);
+      return context.resume();
+    });
+    const data = await render(context);
+    expect(level(data, N1, 0.5, 1.0)).toBeGreaterThan(0.1);
+    expect(level(data, N3, 0.85, 1.15)).toBeLessThan(0.005);
+  });
+});

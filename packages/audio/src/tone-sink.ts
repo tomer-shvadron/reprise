@@ -53,6 +53,7 @@ export class ToneSink implements InstrumentSink {
   }
 
   cancelFrom(when: number): void {
-    this.voices.cancelFrom(when);
+    // The contract is `when >= currentTime`; an earlier time is taken as now.
+    this.voices.cancelFrom(Math.max(when, this.context.currentTime));
   }
 }

@@ -92,3 +92,71 @@ describe('ToneSink.cancelFrom', () => {
     expect(rms(data, 1.15, 1.35)).toBe(0);
   });
 });
+
+describe('a cut before the context time is taken as now', () => {
+  /** Runs `step` with the context suspended at 0.3 s, as a re-plan's call would be. */
+  async function atNow(
+    context: OfflineAudioContext,
+    step: (now: number) => void,
+  ): Promise<Float32Array> {
+    void context.suspend(0.3).then(() => {
+      step(context.currentTime);
+      return context.resume();
+    });
+    return (await context.startRendering()).getChannelData(0);
+  }
+
+  it('ClickSynth never cuts a click already sounding, and cancels one still to come', async () => {
+    const context = offline(1);
+    const synth = new ClickSynth(context);
+    // 0.29 is inside its 30 ms burst when the context is at 0.3.
+    for (const when of [0.29, 0.5]) synth.click(when, false);
+    const data = await atNow(context, (now) => {
+      expect(now).toBeGreaterThan(0.29);
+      synth.cancelClicksFrom(0.1);
+    });
+    expect(rms(data, 0.305, 0.318)).toBeGreaterThan(0.003);
+    expect(rms(data, 0.5, 0.53)).toBe(0);
+  });
+
+  it('ToneSink keeps a note sounding, and cancels one still to come', async () => {
+    const context = offline(1);
+    const sink = new ToneSink(context);
+    const built = score()
+      .tempo(120)
+      .track('guitar')
+      .bar()
+      .beat('4', [note(1, 5)])
+      .build();
+    const guitar = built.tracks[0];
+    if (!guitar) throw new Error('a guitar track');
+    const beat = guitar.bars[0]?.voices[0].beats[0];
+    if (!beat) throw new Error('a beat');
+    const event = (when: number): NoteEvent => ({
+      track: guitar,
+      trackIndex: 0,
+      voiceIndex: 0,
+      beat,
+      beatIndex: 0,
+      note: note(1, 5),
+      when,
+      due: when,
+      duration: 0.3,
+      playbackTick: 0,
+      durationTicks: PPQ,
+      sequenceIndex: 0,
+      masterBarIndex: 0,
+      passIndex: 0,
+      barEnd: when + 0.3,
+      nextOnString: undefined,
+      continuations: [],
+    });
+    sink.noteOn(event(0.2));
+    sink.noteOn(event(0.7));
+    const data = await atNow(context, () => {
+      sink.cancelFrom(0.1);
+    });
+    expect(rms(data, 0.35, 0.45)).toBeGreaterThan(0.01);
+    expect(rms(data, 0.75, 0.95)).toBe(0);
+  });
+});

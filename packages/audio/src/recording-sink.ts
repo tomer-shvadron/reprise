@@ -87,7 +87,9 @@ export class RecordingSink implements InstrumentSink, MetronomeSink {
    * Marks what is due at or after `when` as cancelled, as a sink does (`InstrumentSink.cancelFrom`):
    * notes by `due`, every other event by its `when`. The lists keep it all; `heard()` drops it.
    */
-  cancelFrom(when: number): void {
+  cancelFrom(requested: number): void {
+    // The contract is `when >= currentTime`; an earlier time is taken as now, as in the real sinks.
+    const when = Math.max(requested, this.clock.currentTime);
     this.cuts.push({ kind: 'replan', when, calledAt: this.clock.currentTime });
     for (const note of this.notes) if (note.due >= when) note.cancelled = true;
     for (const event of [...this.mixes, ...this.hits, ...this.wahs]) {
@@ -95,7 +97,8 @@ export class RecordingSink implements InstrumentSink, MetronomeSink {
     }
   }
 
-  cancelClicksFrom(when: number): void {
+  cancelClicksFrom(requested: number): void {
+    const when = Math.max(requested, this.clock.currentTime);
     this.cuts.push({ kind: 'clicks-replan', when, calledAt: this.clock.currentTime });
     for (const click of this.clicks) if (click.when >= when) click.cancelled = true;
   }

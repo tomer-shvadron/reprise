@@ -542,7 +542,9 @@ export function createSamplerSink(
     mix,
     hit,
     wah,
-    cancelFrom(when: number): void {
+    cancelFrom(requested: number): void {
+      // `when >= currentTime` is the contract; an earlier time is taken as now, as in the sampler.
+      const when = Math.max(requested, sampler.context.currentTime);
       // A note cancelled after it took a voice over from a kept one must give it back: the voice
       // ends where its own note did, or it would play on with the cancelled note's pitch while the
       // re-sent note strikes it again, a doubled note. The carry is not restored: the re-sent note

@@ -129,3 +129,17 @@ describe('RecordingSink.cancelFrom', () => {
     expect(sink.cuts.map((cut) => cut.kind)).toEqual(['clicks-replan']);
   });
 });
+
+describe('RecordingSink and a cut before its clock', () => {
+  it('takes the cut as now, as the real sinks do', () => {
+    const clock = { currentTime: 0.6 };
+    const sink = new RecordingSink(clock);
+    handOut(sink);
+    sink.cancelFrom(0.1);
+    sink.cancelClicksFrom(0.1);
+    // Only what is due at or after 0.6 goes: the notes at 0 and 0.5 are kept.
+    expect(sink.heard().notes.map((event) => event.when)).toEqual([0, 0.5]);
+    expect(sink.heard().clicks.map((click) => click.when)).toEqual([0, 0.5]);
+    expect(sink.cuts.map((cut) => cut.when)).toEqual([0.6, 0.6]);
+  });
+});

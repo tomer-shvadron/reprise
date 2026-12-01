@@ -151,13 +151,24 @@ export interface WahEvent {
  * - `cancelFrom(when)`, optional, cancels what has been handed out but is not yet due, so the
  *   scheduler can hand it out again (a re-plan after a tempo, loop or metronome change): every
  *   `NoteEvent` with `due >= when` and every `HitEvent`, `MixEvent` and `WahEvent` with `when >= when`,
- *   whole events, never a part of one. An event due before `when` is left as scheduled, a note
- *   sounding at `when` included, with its release and automation; a mixer, send or chorus ramp
- *   already moving at `when` runs on to its written end. The state the cancelled events left in
- *   the sink is undone so that sending the same events again sounds as if they had never been
- *   sent: a legato carry into a cancelled note ends at its carry point, a wah pedal is tracked
- *   as of `when`. A sink without it cannot be re-planned: the transport applies a change at its
- *   cursor, as it always did.
+ *   whole events, never a part of one. The caller keeps `when >= currentTime` (a re-plan uses now
+ *   plus a margin); a sink takes an earlier `when` as now. An event due before `when` is left as
+ *   scheduled, a note sounding at `when` included, with its release and automation; a mixer, send
+ *   or chorus ramp already moving at `when` runs on to its written end. A sink without it cannot
+ *   be re-planned: the transport applies a change at its cursor, as it always did.
+ *
+ *   What sending the same events again guarantees: no note is doubled, dropped or cut, and each
+ *   event is heard once. It is not "as if they had never been sent". What stays different:
+ *   - a legato slide into a cancelled note ends at its carry point, and the re-sent note is
+ *     struck: a slide pair across the cut is a note and a struck note, not a glide;
+ *   - the round-robin counters have advanced for the cancelled strikes, so a re-sent note may
+ *     draw the next variant;
+ *   - a choke or a polyphony steal a cancelled note placed on a kept voice stays (releases only
+ *     move earlier): that voice ended early and lost its release tail;
+ *   - a hammer-on or tap's handover is kept for the note that took it, so a re-sent hammer-on
+ *     stays a hammer-on; one set by a cancelled note is dropped;
+ *   - the wah pedal's tracked state is as of `when`, and the scheduler's `restore` there sets the
+ *     pedal exactly.
  * - `allNotesOff(when)` cancels every note sounding at `when` and every note already scheduled
  *   to start at or after it, by stopping their source nodes (`stop(when)` is valid before a
  *   node's start time), not only by muting them, and every mixer change scheduled after it (a
@@ -185,7 +196,8 @@ export interface MetronomeSink {
   silence(when: number): void;
   /**
    * Optional: cancels the clicks that start at or after `when`, so they can be handed out again
-   * (a re-plan), and never cuts one that is sounding. Its own name, not `silence`'s, because
+   * (a re-plan), and never cuts one that is sounding. The caller keeps `when >= currentTime`; an
+   * earlier `when` is taken as now. Its own name, not `silence`'s, because
    * `RecordingSink` is both sinks and tests share one instance.
    */
   cancelClicksFrom?(when: number): void;

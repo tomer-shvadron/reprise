@@ -653,13 +653,15 @@ export class Sampler {
    * events by the time they were due (`NoteOnRequest.due`), never a voice already sounding, and
    * drops each cancelled voice from the sampler's sets at once. A tail of a kept note stays. A
    * mixer ramp moving at `when` runs on to its written end (`ChannelStrip.cancelFrom`).
-   * Previews are not touched.
+   * Previews are not touched. A `when` before the context's time is taken as now.
    */
-  cancelFrom(when: number): void {
-    const now = this.context.currentTime;
+  cancelFrom(requested: number): void {
+    // The contract is `when >= currentTime` (`InstrumentSink.cancelFrom`); an earlier time is
+    // taken as now, so a voice already started is never cut and no event is split.
+    const when = Math.max(requested, this.context.currentTime);
     for (const state of this.#tracks.values()) {
       for (const voice of [...state.voices]) {
-        if (voice.preview || voice.due < when || voice.startTime < now) continue;
+        if (voice.preview || voice.due < when) continue;
         voice.cancel();
         state.voices.delete(voice);
         this.pool.remove(voice);
