@@ -1,4 +1,3 @@
-import type { LayoutResult } from '@reprise/layout';
 import { CopyIcon, EllipsisIcon, FocusIcon, GaugeIcon, RepeatIcon } from 'lucide-react';
 import {
   useEffect,
@@ -32,6 +31,7 @@ import { useMenuRegistry } from '../context-menu/menu-context';
 import type { MenuContext, MenuRequest } from '../context-menu/types';
 import { useContextMenu } from '../context-menu/use-context-menu';
 import { useAppServices } from '../services-context';
+import { useLayoutResult } from '../use-layout-result';
 import {
   bindCommand,
   CommandSourceContext,
@@ -124,7 +124,6 @@ function PillButton({
 export interface SelectionPillProps {
   /** The score view, for the window and the menu's anchor. */
   view: RefObject<ScoreViewHandle | null>;
-  layout: LayoutResult;
   zoom: number;
   /** A drag over the score is unfinished. */
   dragging: boolean;
@@ -140,9 +139,10 @@ export interface SelectionPillProps {
  * state, so nothing renders again for a scroll or a playhead frame. It never takes focus by
  * itself: Tab from the score, or Alt+F10, goes in.
  */
-export function SelectionPill({ view, layout, zoom, dragging, edit }: SelectionPillProps) {
+export function SelectionPill({ view, zoom, dragging, edit }: SelectionPillProps) {
   const services = useAppServices();
   const { document, playback, selection, editing, entry, contextMenu, settings } = services;
+  const layout = useLayoutResult();
   const { menus, registry, keyboard } = useMenuRegistry();
   const source = useCommandSource(registry, keyboard, settings, editing);
   const score = useStore(document, (state) => state.score);

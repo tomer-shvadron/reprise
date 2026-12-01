@@ -1,4 +1,5 @@
 import {
+  anchorBox,
   hitTest,
   markAt,
   type Anchor,
@@ -38,6 +39,7 @@ import { OverlayLayer, type ScoreOverlays } from './overlay-layer';
 import { followedSystem, nearestColumn, staffBand } from './playhead';
 import { PlayheadLayer } from './playhead-layer';
 import { ScorePage } from './score-page';
+import { systemPrimitivesOf } from './system-primitives';
 import {
   canvasOffset,
   centreFromScroll,
@@ -302,6 +304,8 @@ export function ScoreView({
     );
   const visible = visibleWindow(centre, viewport, zoom, offset);
   const range = mountedSystems(layout.systems, visible);
+  // A function, not the layout: React's development prop diff walks every primitive a prop holds (#540).
+  const boxOf = useCallback((anchor: Anchor) => anchorBox(layout, anchor), [layout]);
   const pages = mountedPages(layout.pages, layout.systems, range, visible);
 
   // The centre a transition has set and not yet committed, with the mounted set it makes.
@@ -679,7 +683,7 @@ export function ScoreView({
                 key={index}
                 page={page}
                 systems={systems}
-                primitives={layout.primitives}
+                systemPrimitives={systems.map((system) => systemPrimitivesOf(layout, system))}
                 zoom={zoom}
                 style={{
                   position: 'absolute',
@@ -689,7 +693,7 @@ export function ScoreView({
               />
             );
           })}
-          <OverlayLayer overlays={overlays} zoom={zoom} layout={layout} range={range} />
+          <OverlayLayer overlays={overlays} zoom={zoom} boxOf={boxOf} range={range} />
           {children}
           <PlayheadLayer bar={barBox} line={lineBox} />
         </div>

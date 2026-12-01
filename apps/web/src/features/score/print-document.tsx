@@ -5,6 +5,7 @@ import { renderPrimitive } from './primitive-shape';
 import { useScoreFonts } from './fonts';
 import { PRINT_HEADING, type PrintContent, type PrintHeading } from './print-layout';
 import { ScorePage } from './score-page';
+import { systemPrimitivesOf } from './system-primitives';
 
 import './score.css';
 
@@ -97,26 +98,33 @@ export function PrintDocument({ content, preview = false, onReady }: PrintDocume
       data-paper={settings.paper}
       {...(preview ? { 'data-preview': '' } : { 'aria-hidden': true })}
     >
-      {pages.map((page) => (
-        <ScorePage
-          key={page.index}
-          page={page}
-          systems={result.systems.slice(page.systems.start, page.systems.end)}
-          primitives={result.primitives}
-          zoom={1}
-        >
-          {page.index === 0 && heading && <PrintHeader heading={heading} width={page.bbox.width} />}
-          {page.index === 0 && heading && <PrintStrip heading={heading} width={page.bbox.width} />}
-          {settings.pageNumbers && (
-            <span
-              className="score-print-page-number"
-              style={{ left: 0, right: 0, bottom: 0, height: margins.bottom }}
-            >
-              {`${String(page.index + 1)} / ${String(pages.length)}`}
-            </span>
-          )}
-        </ScorePage>
-      ))}
+      {pages.map((page) => {
+        const systems = result.systems.slice(page.systems.start, page.systems.end);
+        return (
+          <ScorePage
+            key={page.index}
+            page={page}
+            systems={systems}
+            systemPrimitives={systems.map((system) => systemPrimitivesOf(result, system))}
+            zoom={1}
+          >
+            {page.index === 0 && heading && (
+              <PrintHeader heading={heading} width={page.bbox.width} />
+            )}
+            {page.index === 0 && heading && (
+              <PrintStrip heading={heading} width={page.bbox.width} />
+            )}
+            {settings.pageNumbers && (
+              <span
+                className="score-print-page-number"
+                style={{ left: 0, right: 0, bottom: 0, height: margins.bottom }}
+              >
+                {`${String(page.index + 1)} / ${String(pages.length)}`}
+              </span>
+            )}
+          </ScorePage>
+        );
+      })}
     </div>
   );
 }

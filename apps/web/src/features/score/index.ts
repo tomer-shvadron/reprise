@@ -16,6 +16,7 @@ export { createGestureTracker } from './gestures';
 export type { DragMode, Gesture, GestureOptions } from './gestures';
 export { ScorePage, ScorePages } from './score-page';
 export type { ScorePageProps, ScorePagesProps } from './score-page';
+export { systemPrimitivesOf } from './system-primitives';
 export type { OverlayBox, ScoreOverlays } from './overlay-layer';
 export { chordBoxes } from './chord-boxes';
 export {
