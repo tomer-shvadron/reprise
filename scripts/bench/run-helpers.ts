@@ -1,5 +1,5 @@
 /** Helpers the two compare runners share; nothing here is specific to a bench or an e2e row. */
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -56,4 +56,74 @@ export function workspaces(root: string): Workspaces {
 export function appendTo(variable: string, text: string): void {
   const path = process.env[variable];
   if (path) appendFileSync(path, text);
+}
+
+/** Whether any process of the group is left. */
+function groupAlive(pid: number): boolean {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export interface GroupResult {
+  status: number | null;
+  timedOut: boolean;
+}
+
+/**
+ * Runs a command in its own process group and, on timeout, kills the whole group (the runner, the
+ * preview server and the browser, not just the first process) and waits until it is gone, so
+ * nothing left over competes with the next measurement.
+ */
+export async function runInGroup(
+  command: string,
+  args: string[],
+  options: { cwd: string; env: NodeJS.ProcessEnv; stdio: 'inherit' | 'ignore' },
+  timeoutMs: number,
+  graceMs = 5000,
+): Promise<GroupResult> {
+  const child = spawn(command, args, {
+    cwd: options.cwd,
+    env: options.env,
+    stdio: ['ignore', options.stdio, 'inherit'],
+    detached: true,
+  });
+  const pid = child.pid;
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    if (pid !== undefined) {
+      try {
+        process.kill(-pid, 'SIGKILL');
+      } catch {
+        // Already gone.
+      }
+    }
+  }, timeoutMs);
+  const status = await new Promise<number | null>((resolve) => {
+    child.on('close', (code) => {
+      resolve(code);
+    });
+    child.on('error', () => {
+      resolve(null);
+    });
+  });
+  clearTimeout(timer);
+  if (pid !== undefined) {
+    // A normal exit can leave orphans too (a preview server outliving the runner): end them.
+    try {
+      process.kill(-pid, 'SIGKILL');
+    } catch {
+      // Nothing left.
+    }
+    const deadline = Date.now() + graceMs;
+    while (groupAlive(pid) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    if (groupAlive(pid)) throw new Error(`The process group of ${command} survived SIGKILL.`);
+  }
+  return { status, timedOut };
 }

@@ -4,7 +4,14 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { loadBudgets } from './budgets.ts';
-import { floorShare, testNamePattern, verdict } from './compare.ts';
+import {
+  FIXED_WATCHED,
+  comparedRows,
+  floorShare,
+  testNamePattern,
+  verdict,
+  watchedPaths,
+} from './compare.ts';
 import {
   E2E_ROUNDS,
   HARNESS_WATCHED,
@@ -13,6 +20,8 @@ import {
   sameBuild,
   shouldMeasure,
   specFiles,
+  sideFilter,
+  E2E_GATE_EXTRA,
 } from './e2e-compare.ts';
 
 const ROADMAP = join(import.meta.dirname, '..', '..', 'docs/plans/roadmap.md');
@@ -262,5 +271,30 @@ describe('verdict with realistic renderer numbers', () => {
 
   it('does not measure a row with two paired rounds', () => {
     expect(verdict(row(DROP), [1000, 1000], [1000, 1000], false).status).toBe('not measured');
+  });
+});
+
+describe('sideFilter', () => {
+  const { budgets } = loadBudgets(ROADMAP, { CI: '1' });
+
+  it('is undefined for a side with no compared row, so it never runs the whole suite', () => {
+    expect(sideFilter([])).toBeUndefined();
+    expect(sideFilter(comparedE2eRows(budgets))?.files).toEqual([
+      'apps/web/e2e/player/budgets.spec.ts',
+    ]);
+  });
+});
+
+describe('the e2e gate paths', () => {
+  it('add the soundfont pins and the CI setup, which bench-compare does not watch', () => {
+    expect(E2E_GATE_EXTRA).toEqual(['scripts/sounds/', '.github/actions/setup/']);
+    const { budgets } = loadBudgets(ROADMAP, { CI: '1' });
+    const watched = watchedPaths(comparedRows(budgets), new Map());
+    for (const path of E2E_GATE_EXTRA) expect(watched).not.toContain(path);
+    expect(FIXED_WATCHED).not.toContain('scripts/sounds/');
+  });
+
+  it('puts the vite config among the measuring paths', () => {
+    expect(shouldMeasure(true, ['apps/web/vite.config.ts'])).toBe(true);
   });
 });

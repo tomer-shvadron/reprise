@@ -4,7 +4,7 @@
  * compare.ts's, unchanged. Nothing here spawns a process, so Node runs it before `pnpm install`.
  */
 import type { ResolvedBudget } from './budgets.ts';
-import { median } from './compare.ts';
+import { median, testNamePattern } from './compare.ts';
 
 /** Seven alternating rounds: a paired median then spreads by about 0.67 of one run's spread. */
 export const E2E_ROUNDS = 7;
@@ -14,6 +14,20 @@ export function comparedE2eRows(budgets: readonly ResolvedBudget[]): ResolvedBud
   return budgets.filter(
     ({ unit, assertedBy }) => (unit === 'ms' || unit === 'MB') && assertedBy.kind === 'e2e',
   );
+}
+
+/**
+ * Paths that move the renderer rows without moving `bench-compare`'s: the soundfont pins the heap
+ * row loads and the CI setup that fetches it. Kept out of FIXED_WATCHED, which bench-compare uses.
+ */
+export const E2E_GATE_EXTRA = ['scripts/sounds/', '.github/actions/setup/'];
+
+/** What one side runs; undefined when its table has no compared row, which must not run the whole suite. */
+export function sideFilter(
+  rows: readonly ResolvedBudget[],
+): { files: string[]; pattern: string } | undefined {
+  if (rows.length === 0) return undefined;
+  return { files: specFiles(rows), pattern: testNamePattern(rows.map(({ metric }) => metric)) };
 }
 
 export function specFiles(rows: readonly ResolvedBudget[]): string[] {
@@ -77,6 +91,8 @@ export const HARNESS_WATCHED = [
   'apps/web/e2e/player/budgets.spec.ts',
   'apps/web/e2e/player/test/',
   'apps/web/playwright.config.ts',
+  // `vite preview` sends this config's headers without changing dist.
+  'apps/web/vite.config.ts',
   'packages/model/',
   'packages/formats/',
   'scripts/bench/',
