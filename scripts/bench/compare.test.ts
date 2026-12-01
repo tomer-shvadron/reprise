@@ -13,6 +13,7 @@ import {
   noteLines,
   readNotes,
   acceptedLines,
+  failureLines,
   TOLERANCE,
   comparedRows,
   markdownSummary,
@@ -267,6 +268,54 @@ describe('the tables', () => {
         '',
       ].join('\n'),
     );
+  });
+});
+
+describe('rows in MB', () => {
+  const heap = verdict(
+    { metric: 'Renderer heap', threshold: 400, unit: 'MB' },
+    [87, 88, 87],
+    [105, 106, 107],
+    false,
+  );
+
+  it('print their unit in the text table, the markdown and the failure line', () => {
+    expect(textTable([heap], 'T')).toContain(
+      '87.0 MB  106.0 MB  1.21×  +18.0 MB  ×1.20 and +20.0 MB',
+    );
+    expect(markdownSummary([heap], 3, 'T')).toContain(
+      '| Renderer heap | 1/3 | 87.0 MB | 105.0 MB |',
+    );
+    expect(heap.status).toBe('pass');
+    const slower = verdict(
+      { metric: 'Renderer heap', threshold: 400, unit: 'MB' },
+      [87, 88, 87],
+      [110, 111, 112],
+      false,
+    );
+    expect(failureLines([slower])[0]).toContain('(+23.0 MB), over ×1.20 and +20.0 MB.');
+  });
+});
+
+describe('watched paths of an e2e row', () => {
+  it('watch the row workspace and its dependencies like a bench row', () => {
+    const row: ResolvedBudget = {
+      metric: 'Drop',
+      value: 1,
+      unit: 'ms',
+      assertedBy: { kind: 'e2e', path: 'apps/web/e2e/player/budgets.spec.ts' },
+      threshold: 1,
+      factor: 1,
+    };
+    const workspaces = new Map([
+      ['apps/web', ['packages/layout']],
+      ['packages/layout', []],
+      ['packages/audio', []],
+    ]);
+    const watched = watchedPaths([row], workspaces);
+    expect(watched.slice(0, 2)).toEqual(['apps/web/', 'packages/layout/']);
+    expect(watched).not.toContain('packages/audio/');
+    expect(comparedRows([row])).toEqual([]);
   });
 });
 
