@@ -16,7 +16,7 @@ describe('systemPrimitivesOf', () => {
   } as const;
   const result = layout(song, options);
 
-  it('is the system own range of the flat array', () => {
+  it("is the system's own range of the flat array", () => {
     expect(result.systems.length).toBeGreaterThan(1);
     for (const system of result.systems) {
       expect(systemPrimitivesOf(result, system)).toEqual(

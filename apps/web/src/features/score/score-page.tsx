@@ -11,7 +11,10 @@ export interface ScorePageProps {
   page: Page;
   /** The systems of this page to mount. */
   systems: readonly System[];
-  /** What each of `systems` draws, aligned with it (`systemPrimitivesOf`), never the flat array. */
+  /**
+   * What each of `systems` draws, `systemPrimitives[i]` for `systems[i]` (`systemPrimitivesOf`),
+   * never the flat array. A misaligned array paints a system empty or with another's primitives.
+   */
   systemPrimitives: readonly (readonly Primitive[])[];
   zoom: number;
   /** The paper's height in layout px: the page's unless a caller crops it. */
