@@ -159,6 +159,17 @@ export function createSpeedTrainer(services: SpeedTrainerServices) {
       const seconds = state.position?.seconds;
       if (seconds !== undefined && lastSeconds !== undefined && seconds < lastSeconds) settle();
       lastSeconds = seconds;
+      // A pause between the event and the heard wrap: the resumed run crosses the loop end again and
+      // fires its own event, so this verdict is dropped and the pass is judged once, by that one.
+      if (pending && state.transport === 'paused') {
+        const { before, result } = pending;
+        pending = undefined;
+        set(before);
+        if (result.setPercent !== undefined) {
+          const back = plan.percents[before.stepIndex];
+          if (back !== undefined) setTempo(back);
+        }
+      }
       const loop = state.lastLoop;
       const fresh = loop !== undefined && loop !== handled;
       if (fresh) handled = loop;
@@ -175,6 +186,9 @@ export function createSpeedTrainer(services: SpeedTrainerServices) {
       if (!fresh || status !== 'running') return;
 
       settle();
+      // The settled verdict may have ended the run (a wrap that was never heard, as in a hidden
+      // window): nothing more is judged then.
+      if (get().status !== 'running') return;
       const before = { stepIndex: get().stepIndex, reps: get().reps, missed: get().missed };
       const result = onPass(before, plan, config);
       set(result.run);

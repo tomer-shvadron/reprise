@@ -1,7 +1,7 @@
 import { write } from '@reprise/formats';
 import type { Score } from '@reprise/model';
 import { act } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { mirrorAudio } from '@/test/mirror-audio';
 import { fourBars, positionEventAt } from '@/test/position';
@@ -256,6 +256,68 @@ describe('the speed trainer store', () => {
       expect(trainer.getState().status).toBe('running');
       heard(services, opened, 0);
       expect(trainer.getState().status).toBe('done');
+    });
+
+    it('finishes the run once when two loop events come with no wrap heard between them', async () => {
+      const { services, trainer, loop, opened } = await setup();
+      const record = vi.spyOn(services.practice.getState(), 'recordStep');
+      trainer
+        .getState()
+        .setConfig({ unit: 'percent', start: 100, step: 10, target: 100, repsPerStep: 1 });
+      trainer.getState().start();
+      heard(services, opened, 3000);
+      loop();
+      loop();
+      expect(trainer.getState().status).toBe('done');
+      heard(services, opened, 0);
+      expect(record).toHaveBeenCalledTimes(1);
+    });
+
+    it('judges every pass once and in order when no position events arrive (a hidden window)', async () => {
+      const { services, trainer, loop, tempo, opened } = await setup();
+      const record = vi.spyOn(services.practice.getState(), 'recordStep');
+      trainer
+        .getState()
+        .setConfig({ unit: 'percent', start: 100, step: 10, target: 130, repsPerStep: 1 });
+      trainer.getState().start();
+      heard(services, opened, 3000);
+      loop();
+      loop();
+      loop();
+      expect(trainer.getState().stepIndex).toBe(3);
+      expect(tempo().value).toBe(130);
+      expect(record.mock.calls.map(([, percent]) => percent)).toEqual([100, 110]);
+      heard(services, opened, 0);
+      expect(record.mock.calls.map(([, percent]) => percent)).toEqual([100, 110, 120]);
+    });
+
+    it('judges a pass paused between the event and the wrap once, by the resumed run', async () => {
+      const { services, trainer, loop, tempo, opened } = await setup();
+      trainer.getState().setConfig({ ...ramp, repsPerStep: 2 });
+      trainer.getState().start();
+      heard(services, opened, 3000);
+      loop();
+      expect(trainer.getState().reps).toBe(1);
+      heard(services, opened, 3500);
+      services.playback.setState({ transport: 'paused' });
+      expect(trainer.getState().reps).toBe(0);
+      services.playback.setState({ transport: 'playing' });
+      loop(); // the resumed run crosses the loop end again
+      heard(services, opened, 0);
+      expect(trainer.getState().reps).toBe(1);
+      expect(tempo().value).toBe(100);
+    });
+
+    it('takes a step back when the pass is paused after the event', async () => {
+      const { services, trainer, loop, tempo, opened } = await setup();
+      trainer.getState().setConfig({ ...ramp, repsPerStep: 1 });
+      trainer.getState().start();
+      heard(services, opened, 3000);
+      loop();
+      expect(tempo().value).toBe(110);
+      services.playback.setState({ transport: 'paused' });
+      expect(tempo().value).toBe(100);
+      expect(trainer.getState().stepIndex).toBe(0);
     });
   });
 
