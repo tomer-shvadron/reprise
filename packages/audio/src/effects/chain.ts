@@ -193,6 +193,8 @@ const modulation: StageDef<Params<'modulation'>> = {
       tail,
       mix,
       update: (next) => {
+        // A change handed out before this one must not land over it (a preset chosen mid-song).
+        mix.cancelAfter(context.currentTime);
         mix.set(next.mix);
         smooth(lfo.frequency, next.rate, context);
         smooth(swingLeft.gain, next.depth, context);

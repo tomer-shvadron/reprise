@@ -218,6 +218,8 @@ export class ChannelStrip {
         this.#send = send;
         this.#sendLane = new ScheduledValue(this.#context, [{ param: send.gain }], 0);
       }
+      // A beat's change handed out before this one must not land over it (a preset chosen mid-song).
+      this.#sendLane?.cancelAfter(this.#context.currentTime);
       this.#sendLane?.set(level);
       return;
     }

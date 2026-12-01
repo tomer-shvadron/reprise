@@ -218,15 +218,16 @@ type EffectTrack = Pick<Track, 'kind' | 'program' | 'sound'> & {
  * track on the automatic path with the GM tier bypass on. Stages bypassed for the session are
  * dropped from either, and a dropped part is not file-driven.
  *
- * `mixSends` says which parts some beat of the song raises (`Beat.mix`): such a part is built
- * ahead even at a starting level of 0 (a chorus stage at mix 0, a reverb send held at 0), so a
- * mid-song change is automation only, with no graph work during playback.
+ * `mixSends` says which parts some beat of the song raises (`raises`) or changes (`changes`) through
+ * `Beat.mix`: a raised part is built ahead even at a starting level of 0 (a chorus stage at mix 0,
+ * a reverb send held at 0), so a mid-song change is automation only, with no graph work during
+ * playback; a changed part is driven by the file, whatever it changes to.
  */
 export function trackEffectsOf(
   track: EffectTrack,
   context: EffectSpecContext,
   bypassed: ReadonlySet<EffectStage> = new Set(),
-  mixSends?: Partial<MixSends>,
+  mixSends?: { raises: Partial<MixSends>; changes: Partial<MixSends> },
 ): { spec: EffectSpec; sends: MixSends } {
   const none = { reverb: false, chorus: false };
   const { preset } = resolveEffects(track, context);
@@ -235,13 +236,13 @@ export function trackEffectsOf(
   const { channel } = track;
   const spec: EffectSpec = {};
   const sends = { ...none };
-  if (!bypassed.has('reverb') && (channel.reverb > 0 || mixSends?.reverb)) {
+  if (!bypassed.has('reverb') && (channel.reverb > 0 || mixSends?.raises.reverb)) {
     spec.reverb = { send: reverbSendOf(channel.reverb) };
-    sends.reverb = mixSends?.reverb === true;
+    sends.reverb = mixSends?.changes.reverb === true;
   }
-  if (!bypassed.has('modulation') && (channel.chorus > 0 || mixSends?.chorus)) {
+  if (!bypassed.has('modulation') && (channel.chorus > 0 || mixSends?.raises.chorus)) {
     spec.modulation = { ...CHANNEL_CHORUS, mix: chorusMixOf(channel.chorus) };
-    sends.chorus = mixSends?.chorus === true;
+    sends.chorus = mixSends?.changes.chorus === true;
   }
   return { spec, sends };
 }

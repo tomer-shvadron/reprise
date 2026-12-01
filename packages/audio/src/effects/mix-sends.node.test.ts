@@ -22,26 +22,38 @@ function song(mixes: readonly BeatSpec['mix'][]): Score {
 describe('beatSendsOf', () => {
   it('flags a reverb or chorus change above 0, per part', () => {
     const [track] = song([{ chorus: { value: 40 } }]).tracks;
-    expect(track && beatSendsOf(track)).toEqual({
+    expect(track && beatSendsOf(track)).toMatchObject({
       reverb: false,
       chorus: true,
-      allReverb: false,
+      changesChorus: true,
+      changesReverb: false,
       allChorus: false,
     });
     const [other] = song([{ reverb: { value: 1, allTracks: true } }]).tracks;
-    expect(other && beatSendsOf(other)).toEqual({
+    expect(other && beatSendsOf(other)).toMatchObject({
       reverb: true,
       chorus: false,
       allReverb: true,
+      allChangesReverb: true,
       allChorus: false,
     });
   });
 
-  it('does not count a change to 0, nor volume, pan or program', () => {
+  it('counts a change to 0 as a change, not as a raise; volume, pan and program as neither', () => {
     const [track] = song([
       { reverb: { value: 0 }, chorus: { value: 0 }, volume: { value: 90 }, pan: { value: 10 } },
     ]).tracks;
-    expect(track && beatSendsOf(track)).toMatchObject({ reverb: false, chorus: false });
+    expect(track && beatSendsOf(track)).toMatchObject({
+      reverb: false,
+      chorus: false,
+      changesReverb: true,
+      changesChorus: true,
+    });
+    const [plain] = song([{ volume: { value: 90 }, program: 30 }]).tracks;
+    expect(plain && beatSendsOf(plain)).toMatchObject({
+      changesReverb: false,
+      changesChorus: false,
+    });
   });
 
   it('counts a rest and a beat in another voice', () => {
@@ -49,20 +61,12 @@ describe('beatSendsOf', () => {
       .track('guitar')
       .bar()
       .beat('1', [note(1, 3)])
+      .voice(1)
+      .rest('1', { mix: { reverb: { value: 50 } } })
       .build();
     const [track] = built.tracks;
     if (!track) throw new Error('no track');
-    const bar = track.bars[0];
-    const voice = bar?.voices[0];
-    const first = voice?.beats[0];
-    if (!bar || !voice || !first) throw new Error('no beat');
-    const [, , third, fourth] = bar.voices;
-    const quiet = { ...first, id: 'r', notes: [], mix: { reverb: { value: 50 } } };
-    const mixed = {
-      ...track,
-      bars: [{ ...bar, voices: [voice, { ...voice, id: 'v2', beats: [quiet] }, third, fourth] }],
-    } satisfies typeof track;
-    expect(beatSendsOf(mixed).reverb).toBe(true);
+    expect(beatSendsOf(track).reverb).toBe(true);
   });
 
   it('memoises per track object, and rescans only the track an edit replaced', () => {
@@ -88,15 +92,27 @@ describe('mixSendsOf', () => {
     const built = song([{ chorus: { value: 40 } }, { reverb: { value: 40 } }, undefined]);
     const sends = mixSendsOf(built.tracks);
     const [a, b, c] = built.tracks.map((track) => track.id);
-    expect(sends.get(a ?? '')).toEqual({ reverb: false, chorus: true });
-    expect(sends.get(b ?? '')).toEqual({ reverb: true, chorus: false });
-    expect(sends.get(c ?? '')).toEqual({ reverb: false, chorus: false });
+    expect(sends.get(a ?? '')?.raises).toEqual({ reverb: false, chorus: true });
+    expect(sends.get(b ?? '')?.raises).toEqual({ reverb: true, chorus: false });
+    expect(sends.get(c ?? '')?.raises).toEqual({ reverb: false, chorus: false });
+    expect(sends.get(c ?? '')?.changes).toEqual({ reverb: false, chorus: false });
   });
 
   it('spreads an allTracks change to every track', () => {
     const built = song([{ chorus: { value: 40, allTracks: true } }, undefined]);
     for (const track of built.tracks) {
-      expect(mixSendsOf(built.tracks).get(track.id)).toEqual({ reverb: false, chorus: true });
+      const sends = mixSendsOf(built.tracks).get(track.id);
+      expect(sends?.raises).toEqual({ reverb: false, chorus: true });
+      expect(sends?.changes).toEqual({ reverb: false, chorus: true });
+    }
+  });
+
+  it('spreads an allTracks change to 0 as a change, not a raise', () => {
+    const built = song([{ chorus: { value: 0, allTracks: true } }, undefined]);
+    for (const track of built.tracks) {
+      const sends = mixSendsOf(built.tracks).get(track.id);
+      expect(sends?.raises.chorus).toBe(false);
+      expect(sends?.changes.chorus).toBe(true);
     }
   });
 });
