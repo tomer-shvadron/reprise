@@ -289,6 +289,119 @@ describe("a beat's reverb and chorus changes on a prebuilt strip", () => {
       expect(await tailOf(both, [SEND_AT_ZERO, neither])).toBe(0);
     });
 
+    it('keeps a change over a lowered level and over a level of 0 (#555)', async () => {
+      const from: EffectSpec = { modulation: { ...CHANNEL_CHORUS, mix: 0.2 } };
+      const plain = await chorusOf(both, undefined, from);
+      expect(plain).toBeGreaterThan(1e-3);
+      const lowered: EffectSpec = { modulation: { ...CHANNEL_CHORUS, mix: 0.05 } };
+      expect(await chorusOf(both, [lowered, both], from)).toBeGreaterThan(plain * 0.9);
+      expect(await chorusOf(both, [CHORUS_AT_ZERO, both], from)).toBeGreaterThan(plain * 0.9);
+    });
+
+    it('cancels one part and leaves the other part alone when only its ownership moves', async () => {
+      const bothAtZero: EffectSpec = { ...CHORUS_AT_ZERO, ...SEND_AT_ZERO };
+      const notes = [
+        [0.05, 0.2],
+        [0.7, 0.8],
+      ] as const;
+      const [left, right] = await run(
+        bothAtZero,
+        notes,
+        early,
+        2,
+        editTo(bothAtZero, { reverb: false, chorus: true }),
+        both,
+      );
+      expect(side(left, right, 0.75, 0.79)).toBeGreaterThan(1e-3);
+      expect(rms(left, 1.2, 1.9)).toBe(0);
+    });
+
+    it('resets a part to its level when ownership moves after the change has landed', async () => {
+      const late = (spec: EffectSpec, driven: MixSends) => (sampler: Sampler) => [
+        {
+          at: 1.2,
+          run: () => {
+            sampler.setEffects('a', spec, driven);
+          },
+        },
+      ];
+      const [left, right] = await run(
+        CHORUS_AT_ZERO,
+        [[0.05, 1.9]],
+        early,
+        2,
+        late(CHORUS_AT_ZERO, neither),
+        both,
+      );
+      expect(side(left, right, 1.0, 1.15)).toBeGreaterThan(1e-3);
+      expect(side(left, right, 1.5, 1.9)).toBeLessThan(1e-6);
+      const notes = [
+        [0.7, 0.8],
+        [1.5, 1.6],
+      ] as const;
+      const [tail] = await run(SEND_AT_ZERO, notes, early, 2, late(SEND_AT_ZERO, neither), both);
+      const [stuck] = await run(SEND_AT_ZERO, notes, early, 2, undefined, both);
+      // What is left is the first note's tail; the second note, past the reset, adds none.
+      expect(rms(stuck, 1.75, 1.95)).toBeGreaterThan(1e-4);
+      expect(rms(tail, 1.75, 1.95)).toBeLessThan(rms(stuck, 1.75, 1.95) * 0.1);
+    });
+
+    it('starts driving the reverb send: what was handed out is cancelled', async () => {
+      expect(await tailOf(neither, [SEND_AT_ZERO, both])).toBe(0);
+    });
+
+    describe('a kept change with a ramp', () => {
+      const startsAt = (mix: number): EffectSpec => ({ modulation: { ...CHANNEL_CHORUS, mix } });
+      const ramped = (sampler: Sampler) => {
+        sampler.setChannelSends('a', { chorus: 0.4 }, { at: BEAT, ramp: 0.4 });
+      };
+
+      it('starts from the edited level at the beat, not from the old one', async () => {
+        const [left, right] = await run(
+          startsAt(0.1),
+          [[0.05, 1.9]],
+          ramped,
+          2,
+          editTo(startsAt(0.25), both),
+          both,
+        );
+        const [refLeft, refRight] = await run(
+          startsAt(0.25),
+          [[0.05, 1.9]],
+          ramped,
+          2,
+          undefined,
+          both,
+        );
+        const ratio = side(left, right, 0.61, 0.65) / side(refLeft, refRight, 0.61, 0.65);
+        expect(ratio).toBeGreaterThan(0.85);
+        expect(ratio).toBeLessThan(1.15);
+      });
+
+      it('starts a later ramp from the value the kept change left', async () => {
+        const first = (sampler: Sampler) => {
+          sampler.setChannelSends('a', { chorus: 0.4 }, { at: BEAT });
+        };
+        const later = (sampler: Sampler) => [
+          {
+            at: 0.5,
+            run: () => {
+              sampler.setChannelSends('a', { chorus: 0.1 }, { at: 1.0, ramp: 0.4 });
+            },
+          },
+        ];
+        const edited = (sampler: Sampler) => [
+          ...editTo(startsAt(0.25), both)(sampler),
+          ...later(sampler),
+        ];
+        const [left, right] = await run(startsAt(0.1), [[0.05, 1.9]], first, 2, edited, both);
+        const [refLeft, refRight] = await run(startsAt(0.1), [[0.05, 1.9]], first, 2, later, both);
+        const ratio = side(left, right, 1.0, 1.04) / side(refLeft, refRight, 1.0, 1.04);
+        expect(ratio).toBeGreaterThan(0.85);
+        expect(ratio).toBeLessThan(1.15);
+      });
+    });
+
     it('cancels the change when the file starts driving a part at the same level', async () => {
       expect(await chorusOf(neither, [CHORUS_AT_ZERO, both])).toBe(0);
     });

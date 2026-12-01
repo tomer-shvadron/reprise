@@ -68,7 +68,7 @@ export class ChannelStrip {
   readonly #effects: StripEffects;
   readonly #slot: BypassSlot;
   #chain: EffectsChain | undefined;
-  #spec = '{}';
+  #spec = JSON.stringify([{}, NOT_DRIVEN]);
   #send: GainNode | undefined;
   #sendLane: ScheduledValue | undefined;
   /** Whether the send stays connected, at 0 too: the file's reverb drives it. */
@@ -217,13 +217,16 @@ export class ChannelStrip {
     let moved = level !== this.#sendLevel || hold !== this.#sendWasHeld;
     // Ownership: the file drove the send before and still does, so a beat's change handed out
     // ahead stays and an edited level is only the new baseline under it.
+    const ownership = driven !== this.#sendDriven;
     const keep = driven && this.#sendDriven;
     this.#sendDriven = driven;
     this.#sendLevel = level;
     this.#sendWasHeld = hold;
     this.#sendHeld = level > 0 || hold;
     if (this.#sendHeld) {
+      let created = false;
       if (!this.#send) {
+        created = true;
         const send = this.#context.createGain();
         send.gain.value = 0;
         this.#panner.connect(send);
@@ -232,11 +235,18 @@ export class ChannelStrip {
         this.#sendLane = new ScheduledValue(this.#context, [{ param: send.gain }], 0);
         moved = true;
       }
-      // A beat's change handed out before this one must not land over it when the file stops or
-      // starts driving the send (a preset chosen mid-song), whatever the level; while the file keeps
-      // driving it they stay (#542: a 0.5 s window holds more), over the edited level.
-      if (!keep) this.#sendLane?.cancelAfter(this.#context.currentTime);
-      if (moved) this.#sendLane?.set(level);
+      // A beat's change handed out ahead must not land when the file stops or starts driving the
+      // send (a preset chosen mid-song), whatever the level, and the level is set again then, so a
+      // change that already landed does not stay. While the file keeps driving it they stay
+      // (#542: a 0.5 s window holds more), over the edited level.
+      if (created) this.#sendLane?.set(level);
+      else if (moved || ownership) {
+        if (keep) this.#sendLane?.rebase(level);
+        else {
+          this.#sendLane?.cancelAfter(this.#context.currentTime);
+          this.#sendLane?.set(level);
+        }
+      }
       return;
     }
     const send = this.#send;

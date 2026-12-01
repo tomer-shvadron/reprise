@@ -1267,6 +1267,7 @@ describe('Beat.mix reverb and chorus', () => {
       const steady = await render();
       engine.dispose();
       // The edit sat 0.35 s before the beat, inside the hand-out window: the change still lands.
+      expect(0.35).toBeLessThan(SCHEDULER_LOOKAHEAD);
       expect(level(steady)).toBeGreaterThan(1e-3);
       expect(level(edited) / level(steady)).toBeGreaterThan(0.9);
     });

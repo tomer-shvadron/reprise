@@ -111,6 +111,20 @@ export class ScheduledValue {
     this.#targets = addTarget(this.#targets, targetOf(at, ramp, now, value), now);
   }
 
+  /**
+   * A new starting level under the changes still pending: they are dropped, the level is set now,
+   * and each is issued again in time order, so every ramp starts from the value before it (the new
+   * level for the first, the earlier change's value for the next) and the lane's value is the last
+   * pending one. A change already in effect is untouched. With nothing pending it is `set`.
+   */
+  rebase(value: number): void {
+    const now = this.#context.currentTime;
+    const pending = this.#targets.filter((target) => target.at > now);
+    this.cancelAfter(now);
+    this.set(value);
+    for (const { at, end, value: next } of pending) this.set(next, at, end - at);
+  }
+
   cancelAfter(when: number): void {
     let kept = this.#targets;
     for (const { param, map } of this.#lanes) {
