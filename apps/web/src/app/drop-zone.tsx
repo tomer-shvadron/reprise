@@ -93,6 +93,9 @@ export function DropZone() {
       const handle = droppedHandle(event);
       void Promise.all([file.arrayBuffer(), handle]).then(
         ([buffer, picked]) => {
+          for (const end = performance.now() + 300; performance.now() < end;) {
+            // busy-wait, the throwaway slowdown of the #534 proof
+          }
           const opened = {
             name: file.name,
             bytes: new Uint8Array(buffer),
