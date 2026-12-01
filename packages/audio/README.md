@@ -833,10 +833,16 @@ keep their changes only while the file drove the part before the edit and drives
 level is then the new baseline and the change lands on top of it, at its time. When ownership moves
 either way (a preset taking the part over, the switch or a bypass dropping it, the file taking it
 back), or the part is not file-driven, what was handed out is cancelled, whatever the new level.
-A gap, not engineered around: when the stage comes back (`setChannelEffects(true)`, a bypass toggled
-off) the file drives it again, but the changes cancelled when it left are not re-derived: the part
-is at the track's starting values, and the change in effect is heard again at the next run start,
-seek or loop wrap.
+A kept change over an edited level is re-issued through `ScheduledValue.rebase`, so a ramp starts
+from the new level and a later ramp from the value the kept change left. Open gap: when a part
+_becomes_ file-driven during playback, its changes handed out ahead are lost, and so is the value
+the beats before the playhead had given it: a bypass toggled off, `setChannelEffects(true)`, a
+preset removed, an `allTracks` change on another track that gives this part to the file. The part
+sits at the track's starting level until the next run start, seek or loop wrap. Keeping pending
+changes across these cannot work (a bypassed chorus path is disposed and rebuilt with a fresh lane,
+a send's lane is dropped after 0.1 s, and nothing is handed out while the part is not driven); the
+fix is the scheduler's re-plan of #547, which restores the settled mix at the playhead and
+re-issues the window.
 
 **Level step.** A voice is mono and the chorus stage's head is stereo, and a `StereoPannerNode`
 pans mono at about -3 dB per side where stereo input passes through at centre. A strip through
