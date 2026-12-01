@@ -1,4 +1,4 @@
-import { anchorBox, type Anchor, type LayoutResult, type Range, type Rect } from '@reprise/layout';
+import type { Anchor, Range, Rect } from '@reprise/layout';
 import type { CSSProperties } from 'react';
 
 /** A box in layout space, already shifted for its system; drawn only while that system is mounted. */
@@ -35,7 +35,8 @@ function box(rect: Rect, zoom: number): CSSProperties {
 export interface OverlayLayerProps {
   overlays: ScoreOverlays | undefined;
   zoom: number;
-  layout: LayoutResult;
+  /** Where an anchor is drawn: a function, so React's development prop diff does not walk the whole layout (#540). */
+  boxOf: (anchor: Anchor) => Rect;
   /** Mounted systems; selection outside them is not drawn. */
   range: Range;
 }
@@ -44,7 +45,7 @@ export interface OverlayLayerProps {
  * Above the notation rather than under it: tab numbers sit on opaque paper knockouts, which a
  * highlight underneath would show as holes. A translucent tint on top colours both alike.
  */
-export function OverlayLayer({ overlays, zoom, layout, range }: OverlayLayerProps) {
+export function OverlayLayer({ overlays, zoom, boxOf, range }: OverlayLayerProps) {
   const {
     selection = [],
     loop = [],
@@ -61,7 +62,7 @@ export function OverlayLayer({ overlays, zoom, layout, range }: OverlayLayerProp
         <div
           key={`${className}-${String(index)}`}
           className={className}
-          style={box(anchorBox(layout, anchor), zoom)}
+          style={box(boxOf(anchor), zoom)}
         />
       ));
   const placed = (list: readonly OverlayBox[], className: string) =>
@@ -82,7 +83,7 @@ export function OverlayLayer({ overlays, zoom, layout, range }: OverlayLayerProp
       {placed(chords, 'score-chord')}
       {placed(chordNow, 'score-chord-now')}
       {placed(caret, 'score-caret')}
-      {hover && <div className="score-hover" style={box(anchorBox(layout, hover), zoom)} />}
+      {hover && <div className="score-hover" style={box(boxOf(hover), zoom)} />}
     </div>
   );
 }
