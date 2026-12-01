@@ -301,8 +301,8 @@ describe('SamplerSink.cancelFrom and a legato slide', () => {
         tail: { kind: 'sine', frequency: 1100, duration: 0.2 },
       }),
     };
-    // A slide A4 to D5 on string 1: both keys keep the tail's 1100 Hz rooted pitch near its own
-    // for A4 only, so slide from A4 (69) up and measure the tail of the carried voice.
+    // A legato slide on string 1 from A4 into another A4 (the sample is rooted at 69, so the
+    // tail sounds at its own 1100 Hz); the carried voice's tail is what is measured.
     const first = note(1, 5, { slide: ['legato'] });
     const second = note(1, 5);
     const next = { note: second, beat: plain, when: 0.4 };
@@ -380,5 +380,32 @@ describe('a cut before the context time is taken as now', () => {
     const data = await render(context);
     expect(level(data, N1, 0.5, 1.0)).toBeGreaterThan(0.1);
     expect(level(data, N3, 0.85, 1.15)).toBeLessThan(0.005);
+  });
+  it("the sink's clamp protects the carry undo: a slide target sounding at now is not cut", async () => {
+    const FIRST = note(6, 0, { slide: ['legato'] });
+    const SECOND = note(6, 5);
+    const { context, sink } = setup(1.5);
+    sink.noteOn(
+      event(FIRST, 0.1, { duration: 0.3, next: { note: SECOND, beat: plainBeat, when: 0.4 } }),
+    );
+    sink.noteOn(event(SECOND, 0.4, { duration: 0.5 }));
+    void context.suspend(0.45).then(() => {
+      // The second note is sounding on the carried voice: its due 0.4 is after 0.3, but not after now.
+      sink.cancelFrom?.(0.3);
+      return context.resume();
+    });
+    const data = await render(context);
+    expect(level(data, SECOND, 0.5, 0.85)).toBeGreaterThan(0.1);
+  });
+
+  it("the sampler's clamp protects its voices when called directly with a time before now", async () => {
+    const { context, sampler } = setup(1.5);
+    sampler.noteOn(track.id, { key: 69, velocity: 80, when: 0.1 })?.release(1.0);
+    void context.suspend(0.3).then(() => {
+      sampler.cancelFrom(0.1);
+      return context.resume();
+    });
+    const data = await render(context);
+    expect(level(data, N1, 0.5, 0.9)).toBeGreaterThan(0.1);
   });
 });

@@ -167,8 +167,10 @@ export interface WahEvent {
  *     move earlier): that voice ended early and lost its release tail;
  *   - a hammer-on or tap's handover is kept for the note that took it, so a re-sent hammer-on
  *     stays a hammer-on; one set by a cancelled note is dropped;
- *   - the wah pedal's tracked state is as of `when`, and the scheduler's `restore` there sets the
- *     pedal exactly.
+ *   - the wah pedal's tracked state is as of `when`, and a fade, glide or restore in flight at
+ *     `when` finishes as written. The sampler's sink needs no `restore` after a cancel; a caller
+ *     that sends one anyway at a mid-segment cut shortens a glide in flight, which then ends
+ *     with a time constant of about 7 ms instead of 40 ms.
  * - `allNotesOff(when)` cancels every note sounding at `when` and every note already scheduled
  *   to start at or after it, by stopping their source nodes (`stop(when)` is valid before a
  *   node's start time), not only by muting them, and every mixer change scheduled after it (a
