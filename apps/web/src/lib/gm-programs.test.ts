@@ -62,3 +62,5 @@ describe('GM names', () => {
     );
   });
 });
+
+// Throwaway line for the #534 proof: a test file is not in the bundle.
