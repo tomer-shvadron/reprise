@@ -829,6 +829,9 @@ at a run start and a loop wrap like volume and pan, and cancelled by `cancelAfte
 pause or seek. A gap, not engineered around: a settings toggle during playback
 (`setChannelEffects(true)`, a bypass toggled off) brings the stage back at the track's starting
 values, and the change in effect is heard again at the next run start, seek or loop wrap.
+An edit during playback cancels a part's handed-out changes (up to the 0.5 s window of them) only
+when that part's starting level changes, as a preset taking it over does: a strip's reverb send and
+a chorus stage keep theirs when the edit moves something else (#542).
 
 **Level step.** A voice is mono and the chorus stage's head is stereo, and a `StereoPannerNode`
 pans mono at about -3 dB per side where stereo input passes through at centre. A strip through
