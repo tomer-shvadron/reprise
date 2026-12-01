@@ -99,24 +99,36 @@ export function installPageHooks(): void {
   const METER_URL = '/__e2e-meter.js';
   const meters = new Map<
     BaseAudioContext,
-    { ready: boolean; mark: number; reports: [number, number][] }
+    { ready: boolean; mark: number; loudest: number; error: string | undefined }
   >();
   const attachMeter = (context: AudioContext) => {
-    const meter = { ready: false, mark: 0, reports: [] as [number, number][] };
+    const meter = { ready: false, mark: 0, loudest: 0, error: undefined as string | undefined };
     meters.set(context, meter);
-    // The module comes from the page's own origin (the e2e preview serves it, see vite.config.ts):
-    // the app's script-src is 'self', which refuses a Blob URL, and Playwright's `route` does not
-    // see worklet fetches.
-    void context.audioWorklet.addModule(METER_URL).then(() => {
-      const node = new AudioWorkletNode(context, 'e2e-meter', { numberOfOutputs: 1 });
-      node.port.onmessage = (event: MessageEvent<[number, number]>) => {
-        meter.reports.push(event.data);
-      };
-      Reflect.apply(connect, tapOf(context).gain, [node]);
-      // A worklet is only pulled when it reaches the destination; it outputs silence.
-      Reflect.apply(connect, node, [context.destination]);
-      meter.ready = true;
-    });
+    // The module comes from the page's own origin (the e2e preview serves it, see
+    // e2e/preview-server.ts): the app's script-src is 'self', which refuses a Blob URL, and
+    // Playwright's `route` does not see worklet fetches.
+    context.audioWorklet.addModule(METER_URL).then(
+      () => {
+        // Mixed down to mono as the analyser behind `level()` is, so a hard-panned sound counts.
+        const node = new AudioWorkletNode(context, 'e2e-meter', {
+          numberOfOutputs: 1,
+          channelCount: 1,
+          channelCountMode: 'explicit',
+        });
+        // Only the loudest quantum since the mark is kept: reports from before it that arrive
+        // late are skipped by their audio-clock time, and nothing grows during playback.
+        node.port.onmessage = ({ data: [time, rms] }: MessageEvent<[number, number]>) => {
+          if (time >= meter.mark) meter.loudest = Math.max(meter.loudest, rms);
+        };
+        Reflect.apply(connect, tapOf(context).gain, [node]);
+        // A worklet is only pulled when it reaches the destination; it outputs silence.
+        Reflect.apply(connect, node, [context.destination]);
+        meter.ready = true;
+      },
+      (error: unknown) => {
+        meter.error = `the level meter's worklet did not load (is /__e2e-meter.js served by e2e/preview-server.ts?): ${String(error)}`;
+      },
+    );
   };
   const taps = new WeakMap<BaseAudioContext, { gain: GainNode; analyser: AnalyserNode }>();
   const connect = Reflect.get(AudioNode.prototype, 'connect');
@@ -154,22 +166,19 @@ export function installPageHooks(): void {
     },
   });
 
-  const meterReady = () => contexts.length > 0 && [...meters.values()].every((m) => m.ready);
+  const meterReady = () => {
+    for (const meter of meters.values()) {
+      if (meter.error !== undefined) throw new Error(meter.error);
+    }
+    return contexts.length > 0 && [...meters.values()].every((m) => m.ready);
+  };
   const mark = () => {
     for (const [context, meter] of meters) {
       meter.mark = context.currentTime;
-      meter.reports = [];
+      meter.loudest = 0;
     }
   };
-  const heard = () => {
-    let loudest = 0;
-    for (const meter of meters.values()) {
-      for (const [time, rms] of meter.reports) {
-        if (time >= meter.mark) loudest = Math.max(loudest, rms);
-      }
-    }
-    return loudest;
-  };
+  const heard = () => Math.max(0, ...[...meters.values()].map((meter) => meter.loudest));
   const samples = new Float32Array(2048);
   const level = () => {
     const context = contexts[0];
