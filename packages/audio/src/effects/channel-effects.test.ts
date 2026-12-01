@@ -353,7 +353,7 @@ describe("a beat's reverb and chorus changes on a prebuilt strip", () => {
     describe('a kept change with a ramp', () => {
       const startsAt = (mix: number): EffectSpec => ({ modulation: { ...CHANNEL_CHORUS, mix } });
       const ramped = (sampler: Sampler) => {
-        sampler.setChannelSends('a', { chorus: 0.4 }, { at: BEAT, ramp: 0.4 });
+        sampler.setChannelSends('a', { chorus: 127 }, { at: BEAT, ramp: 0.4 });
       };
 
       it('starts from the edited level at the beat, not from the old one', async () => {
@@ -380,13 +380,13 @@ describe("a beat's reverb and chorus changes on a prebuilt strip", () => {
 
       it('starts a later ramp from the value the kept change left', async () => {
         const first = (sampler: Sampler) => {
-          sampler.setChannelSends('a', { chorus: 0.4 }, { at: BEAT });
+          sampler.setChannelSends('a', { chorus: 127 }, { at: BEAT });
         };
         const later = (sampler: Sampler) => [
           {
             at: 0.5,
             run: () => {
-              sampler.setChannelSends('a', { chorus: 0.1 }, { at: 1.0, ramp: 0.4 });
+              sampler.setChannelSends('a', { chorus: 0 }, { at: 1.0, ramp: 0.4 });
             },
           },
         ];
@@ -396,7 +396,7 @@ describe("a beat's reverb and chorus changes on a prebuilt strip", () => {
         ];
         const [left, right] = await run(startsAt(0.1), [[0.05, 1.9]], first, 2, edited, both);
         const [refLeft, refRight] = await run(startsAt(0.1), [[0.05, 1.9]], first, 2, later, both);
-        const ratio = side(left, right, 1.0, 1.04) / side(refLeft, refRight, 1.0, 1.04);
+        const ratio = side(left, right, 1.1, 1.3) / side(refLeft, refRight, 1.1, 1.3);
         expect(ratio).toBeGreaterThan(0.85);
         expect(ratio).toBeLessThan(1.15);
       });
