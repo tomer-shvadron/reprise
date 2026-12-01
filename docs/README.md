@@ -18,3 +18,5 @@ Everything about how Reprise is planned, decided and built lives here. The code 
 - **No time estimates.** Work packages carry a size by scope (S, M, L, XL), never days or weeks. Agents do the implementation; the time that matters is spent on planning and review.
 - **Briefing an agent.** An agent picking up an issue reads, in this order: `specs/shared-understanding.md`, `specs/architecture.md`, `reference/score-model.md` (the score model, frozen at WP-015, explained without the source), the ADRs the issue links, the work package in the phase plan, and the reference notes for its area. The issue body says which of these apply.
 - **Lane ownership.** During a parallel phase each lane owns one package under `packages/` and, where it has UI, one feature folder under `apps/web/src/features/`. A change to a shared contract goes through the lead as its own issue, never as a side effect of lane work.
+
+Throwaway line for the #534 proof.
