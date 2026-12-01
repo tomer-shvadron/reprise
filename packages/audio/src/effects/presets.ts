@@ -177,6 +177,11 @@ export const CHORUS_MIX_AT_FULL = 0.4;
 /** Rate and depth of the channel chorus, those of the `clean` preset's. */
 export const CHANNEL_CHORUS = { rate: 0.8, depth: 0.002 } as const;
 
+/** The reverb send a CC91 value (0 to 127) asks for, linearly. */
+export const reverbSendOf = (cc: number): number => (REVERB_SEND_AT_FULL * cc) / 127;
+/** The chorus mix a CC93 value (0 to 127) asks for, linearly. */
+export const chorusMixOf = (cc: number): number => (CHORUS_MIX_AT_FULL * cc) / 127;
+
 /**
  * The reverb and chorus a file's channel settings (CC91, CC93: 0 to 127) ask for, linearly: a
  * value of 0 builds nothing, so a spec of `{}` leaves the strip bit-identical to one with no
@@ -184,9 +189,9 @@ export const CHANNEL_CHORUS = { rate: 0.8, depth: 0.002 } as const;
  */
 export function channelEffects(channel: Pick<ChannelSettings, 'reverb' | 'chorus'>): EffectSpec {
   const spec: EffectSpec = {};
-  if (channel.reverb > 0) spec.reverb = { send: (REVERB_SEND_AT_FULL * channel.reverb) / 127 };
+  if (channel.reverb > 0) spec.reverb = { send: reverbSendOf(channel.reverb) };
   if (channel.chorus > 0) {
-    spec.modulation = { ...CHANNEL_CHORUS, mix: (CHORUS_MIX_AT_FULL * channel.chorus) / 127 };
+    spec.modulation = { ...CHANNEL_CHORUS, mix: chorusMixOf(channel.chorus) };
   }
   return spec;
 }
@@ -196,24 +201,56 @@ export interface EffectSpecContext extends ResolveContext {
   channelEffects: boolean;
 }
 
+/** Which parts of a strip's reverb and chorus the file drives, so a beat's mixer change moves them. */
+export interface MixSends {
+  reverb: boolean;
+  chorus: boolean;
+}
+
+type EffectTrack = Pick<Track, 'kind' | 'program' | 'sound'> & {
+  channel: Pick<ChannelSettings, 'reverb' | 'chorus'>;
+};
+
 /**
- * The stages a track's strip gets. A preset, where `resolveEffects` gives one, owns the reverb
- * and chorus and the file's values are ignored (as GP's RSE ignores the MIDI ones); the file's
- * values apply only where no preset does: a GM-tier track on the automatic path with the GM tier
- * bypass on. Stages bypassed for the session are dropped from either.
+ * The stages a track's strip gets, and which of its sends the file drives. A preset, where
+ * `resolveEffects` gives one, owns the reverb and chorus and the file's values are ignored (as
+ * GP's RSE ignores the MIDI ones); the file's values apply only where no preset does: a GM-tier
+ * track on the automatic path with the GM tier bypass on. Stages bypassed for the session are
+ * dropped from either, and a dropped part is not file-driven.
+ *
+ * `mixSends` says which parts some beat of the song raises (`Beat.mix`): such a part is built
+ * ahead even at a starting level of 0 (a chorus stage at mix 0, a reverb send held at 0), so a
+ * mid-song change is automation only, with no graph work during playback.
  */
+export function trackEffectsOf(
+  track: EffectTrack,
+  context: EffectSpecContext,
+  bypassed: ReadonlySet<EffectStage> = new Set(),
+  mixSends?: Partial<MixSends>,
+): { spec: EffectSpec; sends: MixSends } {
+  const none = { reverb: false, chorus: false };
+  const { preset } = resolveEffects(track, context);
+  if (preset) return { spec: stagesOf(preset, bypassed), sends: none };
+  if (!context.channelEffects) return { spec: {}, sends: none };
+  const { channel } = track;
+  const spec: EffectSpec = {};
+  const sends = { ...none };
+  if (!bypassed.has('reverb') && (channel.reverb > 0 || mixSends?.reverb)) {
+    spec.reverb = { send: reverbSendOf(channel.reverb) };
+    sends.reverb = mixSends?.reverb === true;
+  }
+  if (!bypassed.has('modulation') && (channel.chorus > 0 || mixSends?.chorus)) {
+    spec.modulation = { ...CHANNEL_CHORUS, mix: chorusMixOf(channel.chorus) };
+    sends.chorus = mixSends?.chorus === true;
+  }
+  return { spec, sends };
+}
+
+/** The stages a track's strip gets from its own settings; see `trackEffectsOf`. */
 export function effectSpecOf(
-  track: Pick<Track, 'kind' | 'program' | 'sound'> & {
-    channel: Pick<ChannelSettings, 'reverb' | 'chorus'>;
-  },
+  track: EffectTrack,
   context: EffectSpecContext,
   bypassed: ReadonlySet<EffectStage> = new Set(),
 ): EffectSpec {
-  const { preset } = resolveEffects(track, context);
-  if (preset) return stagesOf(preset, bypassed);
-  if (!context.channelEffects) return {};
-  const dropped: readonly string[] = [...bypassed];
-  return Object.fromEntries(
-    Object.entries(channelEffects(track.channel)).filter(([stage]) => !dropped.includes(stage)),
-  );
+  return trackEffectsOf(track, context, bypassed).spec;
 }
