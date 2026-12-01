@@ -4,6 +4,7 @@ import {
   evaluateModulators,
   keyScaledTime,
 } from './region-map';
+import { holdAt } from '../effects/scheduled-value';
 import type { ModulatorDeltas, Region, RegionMap } from './region-map';
 
 /** -80 dB: the floor exponential ramps aim at, since they cannot reach zero. */
@@ -123,6 +124,11 @@ export interface VoiceStart {
   when: number;
   /** Seconds into the sample, for a retrigger that skips the attack. */
   offset?: number;
+  /**
+   * The context time the event that started the voice was handed out for (`NoteEvent.due`),
+   * `when` if absent: what `Sampler.cancelFrom` cancels by.
+   */
+  due?: number;
   /** 0 when the note has no string to choke. */
   string?: number;
   /** An editor preview: it chokes and is choked by previews only, never by the song's notes. */
@@ -172,6 +178,8 @@ export class Voice {
   readonly string: number;
   readonly preview: boolean;
   readonly startTime: number;
+  /** The time the event behind the voice is due; never after `startTime`. */
+  readonly due: number;
   /** The group that chokes this voice; a new note's own groups are read off its regions. */
   readonly offBy: number;
   readonly oneShot: boolean;
@@ -221,6 +229,7 @@ export class Voice {
     this.string = start.string ?? 0;
     this.preview = start.preview ?? false;
     this.startTime = when;
+    this.due = Math.min(start.due ?? when, when);
     this.offBy = region.offBy ?? region.exclusiveClass ?? 0;
     this.oneShot = region.oneShot ?? false;
     this.tail = start.tail ?? false;
@@ -374,6 +383,30 @@ export class Voice {
     gain.cancelScheduledValues(0);
     gain.setValueAtTime(0, 0);
     this.#source.stop(0);
+  }
+
+  /**
+   * Drops the automation a later note scheduled on this voice from `at` on (its level, pitch and
+   * filter), keeping what came before: the undo of a carry into a note that was cancelled. The
+   * envelope is left to the `release` the caller sends next.
+   */
+  holdFrom(at: number): void {
+    if (this.#ended) return;
+    for (const param of [
+      this.#level.gain,
+      this.#source.detune,
+      this.#filter.frequency,
+      this.#filter.Q,
+      this.#filter.gain,
+    ]) {
+      holdAt(param, at);
+    }
+    // Point 0 is the onset level: never dropped.
+    this.#gainEvents.splice(
+      1,
+      this.#gainEvents.length,
+      ...this.#gainEvents.slice(1).filter((event) => event.at < at),
+    );
   }
 
   #cancelTails(at: number): void {

@@ -17,6 +17,13 @@ export interface NoteEvent {
   note: Note;
   /** `AudioContext` time of the onset; never earlier than `currentTime` when `noteOn` is called. */
   when: number;
+  /**
+   * The `AudioContext` time the scheduler handed the note out for: `when` less the lead of the
+   * beat's grace notes, which sound before it, and never later than `when`. It equals `when` for
+   * most notes. `InstrumentSink.cancelFrom` cancels by it, so an event goes whole: the grace notes
+   * before a note and the note itself are one event.
+   */
+  due: number;
   /** Seconds until the release starts, ties included, at the tempo in effect when scheduled. */
   duration: number;
   /** Ticks since playback began, counting every pass (`PlaybackPosition.playbackTick`). */
@@ -141,6 +148,16 @@ export interface WahEvent {
  *   each wah track's state there is sent first, `off` included, with `restore` set, so a seek
  *   into a passage sounds as it does when played through. `allNotesOff` cancels the changes
  *   scheduled after it, like a mixer change.
+ * - `cancelFrom(when)`, optional, cancels what has been handed out but is not yet due, so the
+ *   scheduler can hand it out again (a re-plan after a tempo, loop or metronome change): every
+ *   `NoteEvent` with `due >= when` and every `HitEvent`, `MixEvent` and `WahEvent` with `when >= when`,
+ *   whole events, never a part of one. An event due before `when` is left as scheduled, a note
+ *   sounding at `when` included, with its release and automation; a mixer, send or chorus ramp
+ *   already moving at `when` runs on to its written end. The state the cancelled events left in
+ *   the sink is undone so that sending the same events again sounds as if they had never been
+ *   sent: a legato carry into a cancelled note ends at its carry point, a wah pedal is tracked
+ *   as of `when`. A sink without it cannot be re-planned: the transport applies a change at its
+ *   cursor, as it always did.
  * - `allNotesOff(when)` cancels every note sounding at `when` and every note already scheduled
  *   to start at or after it, by stopping their source nodes (`stop(when)` is valid before a
  *   node's start time), not only by muting them, and every mixer change scheduled after it (a
@@ -153,6 +170,7 @@ export interface InstrumentSink {
   hit?(event: HitEvent): void;
   wah?(event: WahEvent): void;
   allNotesOff(when: number): void;
+  cancelFrom?(when: number): void;
   dispose?(): void;
 }
 
@@ -165,6 +183,12 @@ export interface MetronomeSink {
   click(when: number, accent: boolean, subdivision?: boolean): void;
   /** Cancels clicks sounding at `when` or scheduled after it. */
   silence(when: number): void;
+  /**
+   * Optional: cancels the clicks that start at or after `when`, so they can be handed out again
+   * (a re-plan), and never cuts one that is sounding. Its own name, not `silence`'s, because
+   * `RecordingSink` is both sinks and tests share one instance.
+   */
+  cancelClicksFrom?(when: number): void;
   /** 0 to 1. */
   setVolume(volume: number): void;
   dispose?(): void;

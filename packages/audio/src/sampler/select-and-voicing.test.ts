@@ -34,6 +34,7 @@ function event(beat: Beat, noteOf: Note, when: number, sequenceIndex = 0): NoteE
     beatIndex: 0,
     note: noteOf,
     when,
+    due: when,
     duration: 0.3,
     playbackTick: 0,
     durationTicks: PPQ / 4,

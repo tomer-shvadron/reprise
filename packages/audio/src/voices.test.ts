@@ -31,7 +31,7 @@ describe('VoiceSet', () => {
         gain.gain.setValueAtTime(0, start);
         gain.gain.linearRampToValueAtTime(0.2, start + 0.01);
         oscillator.connect(gain).connect(context.destination);
-        set.add(oscillator, gain);
+        set.add(oscillator, gain, start);
         oscillator.start(start);
         oscillator.stop(start + 5);
       }

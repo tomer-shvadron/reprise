@@ -71,6 +71,52 @@ export function cancelTargets(
   return kept;
 }
 
+function hasHold(param: AudioParam): boolean {
+  // Missing in Firefox, whatever lib.dom says.
+  return typeof param.cancelAndHoldAtTime === 'function';
+}
+
+/** Holds `param` at its value at `when` and drops what is scheduled after; Firefox steps back instead. */
+export function holdAt(param: AudioParam, when: number): void {
+  if (hasHold(param)) param.cancelAndHoldAtTime(when);
+  else param.cancelScheduledValues(when);
+}
+
+/**
+ * Drops every target at or after `when` (a change handed out for that moment is sent again), and
+ * lets a ramp already moving at `when` run on to its written end: it is held there and re-issued
+ * as the same line, so the value neither freezes nor jumps. Nothing is called on the param when
+ * nothing at or after `when` is scheduled and no ramp is moving across it. Unlike `cancelTargets`
+ * a target at `when` itself goes, and a seek's glide to the earlier value is not used.
+ */
+export function cancelTargetsFrom(
+  param: AudioParam,
+  targets: readonly Target[],
+  when: number,
+  map: (value: number) => number = (value) => value,
+): Target[] {
+  const kept = targets.filter((target) => target.at < when);
+  const moving = targetAt(kept, when);
+  const running = moving !== undefined && moving.end > when;
+  if (kept.length === targets.length && !running) return kept;
+  const held = hasHold(param);
+  holdAt(param, when);
+  if (moving && running) {
+    // The same line as the written ramp, on to the target by its own end. Firefox has no hold,
+    // so there the line is re-anchored at its value at `when`.
+    if (!held) {
+      const from = kept[kept.indexOf(moving) - 1]?.value ?? moving.value;
+      const progress = (when - moving.at) / (moving.end - moving.at);
+      param.setValueAtTime(map(from + (moving.value - from) * progress), when);
+    }
+    param.linearRampToValueAtTime(map(moving.value), moving.end);
+  } else if (moving) {
+    // A smoothed step still settling is held mid-way: keep settling towards its value.
+    param.setTargetAtTime(map(moving.value), when, PARAM_SMOOTHING);
+  }
+  return kept;
+}
+
 /** One param a `ScheduledValue` drives, and how it follows the lane's value. */
 export interface Lane {
   param: AudioParam;
@@ -123,6 +169,20 @@ export class ScheduledValue {
     this.cancelAfter(now);
     this.set(value);
     for (const { at, end, value: next } of pending) this.set(next, at, end - at);
+  }
+
+  /**
+   * Drops the changes at or after `when` so they can be issued again, and lets a ramp moving at
+   * `when` run to its written end (`cancelTargetsFrom`). The lane's value is rolled back to the
+   * last change kept, so the next `set` ramps from it.
+   */
+  cancelFrom(when: number): void {
+    let kept = this.#targets;
+    for (const { param, map } of this.#lanes) {
+      kept = cancelTargetsFrom(param, this.#targets, when, map);
+    }
+    this.#targets = kept;
+    this.#value = kept.at(-1)?.value ?? this.#value;
   }
 
   cancelAfter(when: number): void {

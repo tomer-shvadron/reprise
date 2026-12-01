@@ -51,6 +51,12 @@ export interface NoteOnRequest {
   key: number;
   velocity: number;
   when: number;
+  /**
+   * The time the event the note belongs to was handed out for (`NoteEvent.due`: earlier than
+   * `when` for a beat with grace notes), `when` if absent. `Sampler.cancelFrom` cancels by it, so
+   * a grace note, the note it leads and the tails of its release go together.
+   */
+  due?: number;
   /** 1 = highest string; a new note on a string chokes the one sounding there. 0 never chokes. */
   string?: number;
   layer?: string;
@@ -126,6 +132,8 @@ export interface VoiceHandle {
   readonly endTime: number;
   readonly letRing: boolean;
   release(at: number): void;
+  /** Drops the level, pitch and filter automation scheduled from `at` on; see `Voice.holdFrom`. */
+  holdFrom(at: number): void;
   setDetune(semitones: number, at: number): void;
   rampDetune(semitones: number, at: number): void;
   detuneCurve(semitones: readonly number[], start: number, duration: number): void;
@@ -182,6 +190,10 @@ class LayeredVoice implements VoiceHandle {
 
   get letRing(): boolean {
     return this.#voices.some((voice) => voice.letRing);
+  }
+
+  holdFrom(at: number): void {
+    for (const voice of this.#voices) voice.holdFrom(at);
   }
 
   release(at: number): void {
@@ -259,6 +271,16 @@ export class Sampler {
   /** Release samples skipped because the pool was full at their start: they never steal. */
   get skippedReleases(): number {
     return this.#skippedReleases;
+  }
+
+  /**
+   * The voices the sampler holds, by track, that have not ended: a diagnostic for tests, which
+   * show that a cancel drops its voices at once instead of leaving them to end.
+   */
+  get voiceCount(): number {
+    let count = 0;
+    for (const state of this.#tracks.values()) count += state.voices.size;
+    return count;
   }
 
   /** The shared reverb bus, once a strip has sent to it. */
@@ -485,6 +507,7 @@ export class Sampler {
           key,
           velocity: request.velocity,
           when: request.when,
+          ...(request.due !== undefined && { due: request.due }),
           string,
           preview: request.preview ?? false,
           instrument: regions,
@@ -586,6 +609,7 @@ export class Sampler {
           key: request.key,
           velocity: request.velocity,
           when: at,
+          ...(request.due !== undefined && { due: request.due }),
           string: 0,
           preview: false,
           instrument: regions,
@@ -620,6 +644,28 @@ export class Sampler {
       for (const voice of state.voices) voice.stop(when);
       state.changes = state.changes.filter((change) => change.at <= when);
       state.strip.cancelAfter(when);
+    }
+  }
+
+  /**
+   * Cancels the notes and hits handed out for `when` or later, and the instrument and mixer
+   * changes scheduled there, so the scheduler can hand them out again: a re-plan. Cancels whole
+   * events by the time they were due (`NoteOnRequest.due`), never a voice already sounding, and
+   * drops each cancelled voice from the sampler's sets at once. A tail of a kept note stays. A
+   * mixer ramp moving at `when` runs on to its written end (`ChannelStrip.cancelFrom`).
+   * Previews are not touched.
+   */
+  cancelFrom(when: number): void {
+    const now = this.context.currentTime;
+    for (const state of this.#tracks.values()) {
+      for (const voice of [...state.voices]) {
+        if (voice.preview || voice.due < when || voice.startTime < now) continue;
+        voice.cancel();
+        state.voices.delete(voice);
+        this.pool.remove(voice);
+      }
+      state.changes = state.changes.filter((change) => change.at < when);
+      state.strip.cancelFrom(when);
     }
   }
 

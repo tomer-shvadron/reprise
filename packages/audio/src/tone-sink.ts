@@ -43,12 +43,16 @@ export class ToneSink implements InstrumentSink {
     gain.gain.setValueAtTime(this.level, end - RELEASE);
     gain.gain.linearRampToValueAtTime(0, end);
     oscillator.connect(gain).connect(this.destination);
-    this.voices.add(oscillator, gain);
+    this.voices.add(oscillator, gain, event.due);
     oscillator.start(event.when);
     oscillator.stop(end);
   }
 
   allNotesOff(when: number): void {
     this.voices.cut(when);
+  }
+
+  cancelFrom(when: number): void {
+    this.voices.cancelFrom(when);
   }
 }

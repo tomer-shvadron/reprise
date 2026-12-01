@@ -17,6 +17,11 @@ export class VoicePool {
     this.polyphony = polyphony;
   }
 
+  /** The voices held, ended or not: what a cancel must shrink, unlike `active`, which prunes by time. */
+  get size(): number {
+    return this.#voices.length;
+  }
+
   get stolen(): number {
     return this.#stolen;
   }

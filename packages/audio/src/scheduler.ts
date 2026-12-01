@@ -62,6 +62,8 @@ export interface ScheduledClick {
 
 export interface ScheduledNote extends Omit<NoteOnset, 'continuations'> {
   when: number;
+  /** When the note is handed out for: `dueTick` on the same anchor, never after `when` (`NoteEvent.due`). */
+  due: number;
   duration: number;
   /** Context time the onset's bar ends. */
   barEnd: number;
@@ -364,6 +366,7 @@ export function advance(timeline: Timeline, run: Run, window: Window): Advanced 
       notes.push({
         ...onset,
         when,
+        due: Math.min(when, Math.max(timeAtTick(timeline, anchor, onset.dueTick), now)),
         duration: end - when,
         barEnd: timeAtTick(timeline, anchor, onset.barEndTick),
         nextOnString: following && {
@@ -399,6 +402,7 @@ export function noteEventOf(note: ScheduledNote): NoteEvent {
     beatIndex: note.beatIndex,
     note: note.note,
     when: note.when,
+    due: note.due,
     duration: note.duration,
     playbackTick: note.tick,
     durationTicks: note.durationTicks,

@@ -29,6 +29,7 @@ function eventOf(
     beatIndex: beat,
     note: picked,
     when: START + beat * 0.5,
+    due: START + beat * 0.5,
     duration: 0.5,
     playbackTick: beat * 960,
     durationTicks: 960,

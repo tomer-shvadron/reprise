@@ -48,6 +48,8 @@ interface Pass {
   /** The sets the voicing has, for `voicingOf`; empty without one. */
   available: ReadonlySet<ArticulationSet>;
   sequenceIndex: number;
+  /** `NoteEvent.due`: what every voice of the event is cancelled by. */
+  due: number;
   /** The next note on the string has grace notes on its beat, which strike before it does. */
   nextOnBeatGrace: boolean;
   /** An editor preview: no counters advance and no chain is read or left. */
@@ -75,6 +77,15 @@ interface Chain {
   filterType: BiquadFilterType;
   /** The set the voice was struck with: the sample it keeps, whatever the next note's set. */
   set: ArticulationSet;
+}
+
+/** A voice a note took over from a legato chain, so a cancel of the note can give it back. */
+interface Carry {
+  voice: VoiceHandle;
+  /** When the carrying note takes over: its automation on the voice starts here. */
+  at: number;
+  /** The carrying note's `due`. */
+  due: number;
 }
 
 const CHAIN_TOLERANCE = 1e-4;
@@ -185,6 +196,8 @@ export function createSamplerSink(
   const handovers = new Map<string, number>();
   // Notes struck so far per track, region map, layer and key, for the round robins; a stop starts over.
   let counters = new WeakMap<RegionMap, Map<string, number>>();
+  // The carries made by notes still ahead, to undo when a re-plan cancels the note that made them.
+  let carries: Carry[] = [];
 
   /** The counters a strike's regions are chosen by; `sequence` advances with each strike. */
   function select(
@@ -277,6 +290,7 @@ export function createSamplerSink(
       when: strike.when,
       string: input.note.string,
       ...(layer !== undefined && { layer }),
+      due: pass.due,
       ...(pass.preview && { preview: true }),
       select: selection,
       // Only a note's final release plays its release regions: not a tremolo stroke, a trill
@@ -366,6 +380,11 @@ export function createSamplerSink(
             );
       if (!voice) continue;
       const isCarried = voice === carried;
+      if (isCarried && chain) {
+        const now = sampler.context.currentTime;
+        carries = carries.filter((carry) => carry.due >= now);
+        carries.push({ voice, at: Math.min(chain.at, strike.when), due: pass.due });
+      }
       const until = last && plan.legatoInto !== undefined ? plan.legatoInto : strike.end;
       const filterType = shapeFilter(
         voice,
@@ -445,6 +464,7 @@ export function createSamplerSink(
       key: GOLPE_KEY[event.golpe],
       velocity,
       when: event.when,
+      due: event.when,
       string: 0,
       instrument: golpe,
       ...(event.preview && { preview: true }),
@@ -469,6 +489,7 @@ export function createSamplerSink(
         voicing,
         available: voicing ? availableSets(voicing.sets) : NO_SETS,
         sequenceIndex: event.sequenceIndex,
+        due: event.due,
         preview: event.preview === true,
         // Only a grace note on the next note's own string takes the string before it.
         nextOnBeatGrace:
@@ -505,7 +526,28 @@ export function createSamplerSink(
     mix,
     hit,
     wah,
+    cancelFrom(when: number): void {
+      // A note cancelled after it took a voice over from a kept one must give it back: the voice
+      // ends where its own note did, or it would play on with the cancelled note's pitch while the
+      // re-sent note strikes it again, a doubled note. The carry is not restored: the re-sent note
+      // is struck, as after a tempo change between chained notes.
+      for (const carry of carries) {
+        if (carry.due < when) continue;
+        carry.voice.holdFrom(carry.at);
+        carry.voice.release(carry.at);
+      }
+      carries = carries.filter((carry) => carry.due < when);
+      // A chain held for a target that is no longer sent (or about to be sent again) ends here.
+      for (const [key, chain] of chains) {
+        if (chain.at < when) continue;
+        chain.voice.release(chain.at);
+        chains.delete(key);
+      }
+      for (const [key, at] of handovers) if (at >= when) handovers.delete(key);
+      sampler.cancelFrom(when);
+    },
     allNotesOff(when: number): void {
+      carries = [];
       chains.clear();
       handovers.clear();
       counters = new WeakMap();
