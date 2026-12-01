@@ -582,7 +582,7 @@ describe('beat mixer changes', () => {
       .bar()
       .beat('1', [a()], { mix: { program: 30 } })
       .build();
-    // The change on bar 2 is at T0 + 2; the pause lands inside the 200 ms lookahead before it.
+    // The change on bar 2 is at T0 + 2; the pause lands 170 ms before it, inside the lookahead (500 ms, and 200 ms before the default changed).
     const pauseAt = T0 + 1.83;
     const resumeAt = 3;
     const { data } = await render(song, {

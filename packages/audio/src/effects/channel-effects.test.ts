@@ -200,6 +200,39 @@ describe("a beat's reverb and chorus changes on a prebuilt strip", () => {
     expect(tailOf(moved) / tailOf(steady)).toBeLessThan(1.1);
   });
 
+  it('keeps a handed-out chorus change when only the reverb send moves, and drops it when the chorus level does', async () => {
+    // Same stage keys either way, so the strip keeps its chain and the change reaches `update` (#542:
+    // the 0.5 s window hands more changes out before a mid-song edit).
+    const notes = [[0.05, 1.9]] as const;
+    const early = (sampler: Sampler) => {
+      sampler.setChannelSends('a', { chorus: 127 }, { at: 0.6 });
+    };
+    const editTo = (spec: EffectSpec) => (sampler: Sampler) => [
+      {
+        at: 0.3,
+        run: () => {
+          sampler.setEffects('a', spec);
+        },
+      },
+    ];
+    const sendOnly: EffectSpec = { ...CHORUS_AT_ZERO, reverb: { send: 0.1 } };
+    const [keptLeft, keptRight] = await run(CHORUS_AT_ZERO, notes, early, 2, editTo(sendOnly));
+    // The change at 0.6 s lands: the chorus is on at 127's level, as with no edit.
+    const [plainLeft, plainRight] = await run(CHORUS_AT_ZERO, notes, early);
+    expect(side(keptLeft, keptRight, 1.0, 1.9)).toBeGreaterThan(1e-3);
+    expect(
+      side(keptLeft, keptRight, 1.0, 1.9) / side(plainLeft, plainRight, 1.0, 1.9),
+    ).toBeGreaterThan(0.9);
+
+    // The chorus level moves: the handed-out change is cancelled and the chosen 0.1 holds.
+    const lowered: EffectSpec = { modulation: { ...CHANNEL_CHORUS, mix: 0.1 } };
+    const [lowLeft, lowRight] = await run(CHORUS_AT_ZERO, notes, early, 2, editTo(lowered));
+    const [steadyLeft, steadyRight] = await run(lowered, notes);
+    const ratio = side(lowLeft, lowRight, 1.0, 1.9) / side(steadyLeft, steadyRight, 1.0, 1.9);
+    expect(ratio).toBeGreaterThan(0.9);
+    expect(ratio).toBeLessThan(1.1);
+  });
+
   it('renders a send held at 0 exactly as no send', async () => {
     const [bare] = await run(undefined, [[0.05, 0.2]]);
     const [held] = await run(SEND_AT_ZERO, [[0.05, 0.2]]);

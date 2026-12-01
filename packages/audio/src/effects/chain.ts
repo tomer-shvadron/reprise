@@ -188,14 +188,19 @@ const modulation: StageDef<Params<'modulation'>> = {
     lfo.connect(swingRight).connect(right.delayTime);
     lfo.start();
     const nodes = [head, tail, dry, wet, splitter, merger, left, right, swingLeft, swingRight];
+    let starting = params.mix;
     return {
       head,
       tail,
       mix,
       update: (next) => {
-        // A change handed out before this one must not land over it (a preset chosen mid-song).
-        mix.cancelAfter(context.currentTime);
-        mix.set(next.mix);
+        // A change handed out before this one must not land over it (a preset chosen mid-song), but
+        // only when the starting level moved: any other edit leaves the beats' changes in place.
+        if (next.mix !== starting) {
+          starting = next.mix;
+          mix.cancelAfter(context.currentTime);
+          mix.set(next.mix);
+        }
         smooth(lfo.frequency, next.rate, context);
         smooth(swingLeft.gain, next.depth, context);
         smooth(swingRight.gain, -next.depth, context);

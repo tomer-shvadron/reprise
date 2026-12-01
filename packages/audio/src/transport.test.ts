@@ -5,6 +5,7 @@ import type { Score } from '@reprise/model';
 import { note, score } from '@reprise/model/testing';
 import type { ScoreBuilder } from '@reprise/model/testing';
 
+import { SCHEDULER_LOOKAHEAD } from './ticker';
 import { createTransport } from './transport';
 import type { LoopEvent, PlaybackState, PositionEvent, Transport } from './transport';
 import { drive, manualTicker } from './offline-driver';
@@ -337,7 +338,7 @@ describe('Transport (OfflineAudioContext)', () => {
     expect(jump.note.fret).toBe(0);
     expect(jump.beatIndex).toBe(0);
     expect(jump.when).toBeGreaterThanOrEqual(setAt);
-    expect(jump.when).toBeLessThanOrEqual(setAt + 0.2 + MS);
+    expect(jump.when).toBeLessThanOrEqual(setAt + SCHEDULER_LOOKAHEAD + MS);
     expect(h.loops.map((loop) => loop.pass)).toEqual([1]);
     expect(h.loops[0]?.when).toBeCloseTo(jump.when + 4, 9);
     expectNothingInThePast(h.sink);
@@ -505,10 +506,14 @@ describe('Transport (OfflineAudioContext)', () => {
     );
     // A 16th grace at 60 BPM is 250 ms; the event must arrive at least that long before `when`
     // on top of the usual lookahead, also where the beat opens a bar.
-    expect((plain?.when ?? 0) - (plain?.calledAt ?? 0)).toBeLessThanOrEqual(0.2 + 0.03);
-    expect((inBar?.when ?? 0) - (inBar?.calledAt ?? 0)).toBeGreaterThanOrEqual(0.25 + 0.2 - 0.03);
+    expect((plain?.when ?? 0) - (plain?.calledAt ?? 0)).toBeLessThanOrEqual(
+      SCHEDULER_LOOKAHEAD + 0.03,
+    );
+    expect((inBar?.when ?? 0) - (inBar?.calledAt ?? 0)).toBeGreaterThanOrEqual(
+      0.25 + SCHEDULER_LOOKAHEAD - 0.03,
+    );
     expect((atBarStart?.when ?? 0) - (atBarStart?.calledAt ?? 0)).toBeGreaterThanOrEqual(
-      0.25 + 0.2 - 0.03,
+      0.25 + SCHEDULER_LOOKAHEAD - 0.03,
     );
     expectNothingInThePast(h.sink);
   });
@@ -758,11 +763,11 @@ describe('Transport (OfflineAudioContext)', () => {
     }
     const firstMoved = times[switchAt + 1] ?? 0;
     expect(firstMoved).toBeGreaterThanOrEqual(changedAt);
-    expect(times[switchAt] ?? 0).toBeLessThanOrEqual(changedAt + 0.2);
+    expect(times[switchAt] ?? 0).toBeLessThanOrEqual(changedAt + SCHEDULER_LOOKAHEAD);
     expect(
       h.sink.notes
         .filter((n) => n.calledAt < changedAt)
-        .every((n) => n.when < changedAt + 0.2 + MS),
+        .every((n) => n.when < changedAt + SCHEDULER_LOOKAHEAD + MS),
     ).toBe(true);
     expect(h.sink.notes).toHaveLength(12);
   });
