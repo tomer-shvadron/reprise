@@ -15,6 +15,7 @@ test('the Chords tab lists shapes for a typed chord and plays one', async ({ app
   await panel.getByLabel('Chord', { exact: true }).fill('Am');
   const first = panel.getByRole('button', { name: /^Am, open position: x 0 2 2 1 0/ });
   await expect(first).toBeVisible();
+  await app.expectSilence();
   await app.markHearing();
   await first.click();
   await expect(first).toHaveAttribute('aria-pressed', 'true');

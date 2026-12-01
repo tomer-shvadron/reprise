@@ -29,13 +29,16 @@ test('A sixteen-bar riff is entered from the keyboard alone, one undo step per e
       await expect(status).toContainText(step.toggleInsert);
       continue;
     }
-    const first = !heard && /^\d$/.test(step.press);
-    if (first) await app.markHearing();
+    const firstDigit = !heard && /^\d$/.test(step.press);
+    if (firstDigit) {
+      await app.expectSilence();
+      await app.markHearing();
+    }
     await page.keyboard.press(step.press);
     if (step.pending !== undefined) {
       await expect(status).toContainText(`Fret ${step.pending}…`);
     }
-    if (first) {
+    if (firstDigit) {
       // The very first digit of the riff is heard through the preview.
       await app.expectHeardSince();
       heard = true;

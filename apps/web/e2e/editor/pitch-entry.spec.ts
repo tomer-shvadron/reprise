@@ -32,6 +32,8 @@ test('Pitches are typed by name on a keyboard track, one undo step each', async 
   await page.keyboard.press('ArrowRight');
   // A plain letter replaces the note in the lane, so a typo is corrected by the right letter.
   await page.keyboard.press('b');
+  // b's preview has to die away first, or its tail would answer for c's.
+  await app.expectSilence();
   await app.markHearing();
   await page.keyboard.press('c');
   await expect(status).toContainText('C5');
@@ -78,14 +80,16 @@ test("A guitar's standard staff takes pitches, with the string chosen and movabl
   await page.locator('body').focus();
 
   // E, F, G with → between them: the first note sits at the nut, then the hand stays put.
-  await app.markHearing();
   for (const letter of ['e', 'f', 'g']) {
+    // Each note is heard on its own: the one before it has to die away first.
+    await app.expectSilence();
+    await app.markHearing();
     await page.keyboard.press(letter);
+    await app.expectHeardSince();
     await page.keyboard.press('ArrowRight');
   }
   await page.keyboard.press('ArrowLeft');
   await expect(status).toContainText('String 1');
-  await app.expectHeardSince();
   // ⌥↓ moves the last note, G4, to the next string at the same pitch.
   await page.keyboard.press('Alt+ArrowDown');
   await expect(status).toContainText('String 2');
