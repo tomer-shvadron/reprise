@@ -273,6 +273,48 @@ describe('SamplerSink.cancelFrom and a legato slide', () => {
     expect(level(data, FIRST, 0.5, 0.9)).toBeLessThan(0.005);
   });
 
+  it("holds the carried voice's level, pitch and filter just before the carry point", () => {
+    const { sink } = setup(1.5);
+    pair(sink);
+    const hold = vi.spyOn(AudioParam.prototype, 'cancelAndHoldAtTime');
+    try {
+      sink.cancelFrom?.(0.3);
+      // Level gain, detune, and the filter's frequency, Q and gain: five params, a hair before
+      // 0.4, so the events at 0.4 itself (the second note's) go with the rest.
+      const held = hold.mock.calls
+        .map(([time]) => time)
+        .filter((time) => time < 0.4 && time > 0.4 - 1e-4);
+      expect(held).toHaveLength(5);
+    } finally {
+      hold.mockRestore();
+    }
+  });
+
+  it('withdraws the release sample the cancelled second note had queued at its old end', async () => {
+    const instrument = {
+      regions: new RegionMap([
+        region({ sample: 'a' }),
+        region({ sample: 'tail', trigger: 'release' }),
+      ]),
+      source: new SynthSampleSource(SAMPLE_RATE, {
+        a: { kind: 'sine', frequency: 440, duration: 6 },
+        tail: { kind: 'sine', frequency: 1100, duration: 0.2 },
+      }),
+    };
+    // A slide A4 to D5 on string 1: both keys keep the tail's 1100 Hz rooted pitch near its own
+    // for A4 only, so slide from A4 (69) up and measure the tail of the carried voice.
+    const first = note(1, 5, { slide: ['legato'] });
+    const second = note(1, 5);
+    const next = { note: second, beat: plain, when: 0.4 };
+    const { context, sink } = setup(2, instrument);
+    sink.noteOn(event(first, 0.1, { duration: 0.3, next }));
+    sink.noteOn(event(second, 0.4, { duration: 0.5 }));
+    sink.cancelFrom?.(0.3);
+    const data = await render(context);
+    // The cancelled note would have ended, and queued the tail, at 0.9.
+    expect(toneLevel(data, 1100, 0.92, 1.08)).toBeLessThan(0.001);
+  });
+
   it('keeps the carry when the cut is after the second note is due', async () => {
     const reference = setup(1.5);
     pair(reference.sink);
