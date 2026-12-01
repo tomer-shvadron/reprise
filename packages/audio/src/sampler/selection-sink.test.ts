@@ -101,6 +101,7 @@ function eventOf(track: Track, beats: Beat[], index: number, passIndex: number):
     beatIndex: index,
     note: first,
     when: 0.1 + index * 0.1,
+    due: 0.1 + index * 0.1,
     duration: 0.1,
     playbackTick: index * (PPQ / 2),
     durationTicks: PPQ / 2,

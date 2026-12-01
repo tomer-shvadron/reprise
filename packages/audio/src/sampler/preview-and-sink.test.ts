@@ -48,6 +48,7 @@ function event(spec: {
     beatIndex: 0,
     note: spec.note,
     when: spec.when,
+    due: spec.when,
     duration: spec.duration,
     playbackTick: 0,
     durationTicks: spec.durationTicks ?? 0,

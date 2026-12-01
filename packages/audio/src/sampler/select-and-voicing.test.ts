@@ -34,6 +34,7 @@ function event(beat: Beat, noteOf: Note, when: number, sequenceIndex = 0): NoteE
     beatIndex: 0,
     note: noteOf,
     when,
+    due: when,
     duration: 0.3,
     playbackTick: 0,
     durationTicks: PPQ / 4,
@@ -133,6 +134,61 @@ describe('the sampler sink fills select', () => {
     const without = await run(regions, {}, play);
     expect(toneLevel(without, 440, 0.55, 0.8)).toBeGreaterThan(0.05);
     expect(toneLevel(without, 770, 0.55, 0.8)).toBeLessThan(0.001);
+  });
+});
+
+describe('a hammer-on sent again after a cancel is still a hammer-on', () => {
+  const regions = [
+    region({ ...at69, sample: 'a', trigger: 'first' }),
+    region({ ...at69, sample: 'c', trigger: 'legato' }),
+  ];
+  const fret = note(1, 5);
+  const hammer = hammered.notes[0] ?? fret;
+  const voicing: Voicing = { sets: {}, legatoTrigger: true };
+  const origin = (sink: ReturnType<typeof createSamplerSink>) => {
+    sink.noteOn({
+      ...event(plain, fret, 0),
+      duration: 0.5,
+      nextOnString: { beat: hammered, note: hammer, when: 0.5 },
+    });
+  };
+  const expectLegato = (data: Float32Array) => {
+    expect(toneLevel(data, 770, 0.55, 0.8)).toBeGreaterThan(0.05);
+    expect(toneLevel(data, 440, 0.55, 0.8)).toBeLessThan(0.001);
+  };
+
+  it('keeps the handover a cancelled hammer-on took, for the same note sent again', async () => {
+    const data = await run(regions, { voicingFor: () => voicing }, (sink) => {
+      origin(sink);
+      sink.noteOn(event(hammered, hammer, 0.5));
+      sink.cancelFrom?.(0.3);
+      sink.noteOn(event(hammered, hammer, 0.5));
+    });
+    expectLegato(data);
+  });
+
+  it('keeps the handover a kept note left for a hammer-on not yet sent', async () => {
+    const data = await run(regions, { voicingFor: () => voicing }, (sink) => {
+      origin(sink);
+      sink.cancelFrom?.(0.3);
+      sink.noteOn(event(hammered, hammer, 0.5));
+    });
+    expectLegato(data);
+  });
+
+  it('drops the handover a cancelled note left, so a later note on the string is struck', async () => {
+    const data = await run(regions, { voicingFor: () => voicing }, (sink) => {
+      // The origin is due at 0.6, after the cut: cancelled, with the handover it set.
+      sink.noteOn({
+        ...event(plain, fret, 0.6),
+        duration: 0.5,
+        nextOnString: { beat: hammered, note: hammer, when: 1.1 },
+      });
+      sink.cancelFrom?.(0.3);
+      sink.noteOn(event(hammered, hammer, 1.1));
+    });
+    expect(toneLevel(data, 440, 1.15, 1.4)).toBeGreaterThan(0.05);
+    expect(toneLevel(data, 770, 1.15, 1.4)).toBeLessThan(0.001);
   });
 });
 

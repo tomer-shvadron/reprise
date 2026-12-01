@@ -438,6 +438,11 @@ export class EffectsChain {
     this.#modulation.mix?.cancelAfter(when);
   }
 
+  /** Drops the chorus mix changes at or after `when`, and lets a ramp moving then run on: see `ScheduledValue.cancelFrom`. */
+  cancelFrom(when: number): void {
+    this.#modulation.mix?.cancelFrom(when);
+  }
+
   dispose(): void {
     for (const { slot } of this.#stages) slot.dispose();
     for (const node of this.#nodes) node.disconnect();

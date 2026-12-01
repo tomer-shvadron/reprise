@@ -40,6 +40,7 @@ function event(beat: Beat, when: number, next?: Next): NoteEvent {
     beatIndex: 0,
     note: first,
     when,
+    due: when,
     duration: 0.5,
     playbackTick: 0,
     durationTicks: PPQ,

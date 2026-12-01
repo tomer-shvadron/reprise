@@ -39,6 +39,8 @@ export interface TickRange {
 
 export interface NoteOnset {
   tick: number;
+  /** The tick the onset is handed out at: `tick` less the beat's grace lead, never before the run's start. */
+  dueTick: number;
   durationTicks: number;
   sequenceIndex: number;
   masterBarIndex: number;
@@ -338,6 +340,7 @@ export function notesInRange(
             const { end, continuations, after } = followTies(timeline, track, position, beat, note);
             onsets.push({
               ...position,
+              dueTick: due,
               masterBarIndex: pass.masterBarIndex,
               passIndex: pass.passIndex,
               barEndTick,

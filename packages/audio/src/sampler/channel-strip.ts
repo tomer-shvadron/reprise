@@ -11,6 +11,7 @@ import {
   ScheduledValue,
   addTarget,
   cancelTargets,
+  cancelTargetsFrom,
   schedule,
   targetOf,
 } from '../effects/scheduled-value';
@@ -326,6 +327,22 @@ export class ChannelStrip {
     this.#sendLane?.cancelAfter(when);
     this.#chain?.cancelAfter(when);
     this.#wah?.cancelAfter(when);
+    this.#gain = this.#gainTargets.at(-1)?.value ?? this.#gain;
+    this.#pan = this.#panTargets.at(-1)?.value ?? this.#pan;
+  }
+
+  /**
+   * Drops the gain, pan, reverb send and chorus mix changes at or after `when`, so the scheduler
+   * can hand them out again, and lets a ramp already moving at `when` run on to its written end.
+   * A part with nothing scheduled that late (a track with no driven send or chorus) is not
+   * touched. Never cuts a note: the faders and the wah only lose what has not happened yet.
+   */
+  cancelFrom(when: number): void {
+    this.#gainTargets = cancelTargetsFrom(this.#fader.gain, this.#gainTargets, when);
+    this.#panTargets = cancelTargetsFrom(this.#panner.pan, this.#panTargets, when);
+    this.#sendLane?.cancelFrom(when);
+    this.#chain?.cancelFrom(when);
+    this.#wah?.cancelFrom(when);
     this.#gain = this.#gainTargets.at(-1)?.value ?? this.#gain;
     this.#pan = this.#panTargets.at(-1)?.value ?? this.#pan;
   }

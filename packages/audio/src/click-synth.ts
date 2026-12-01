@@ -26,13 +26,18 @@ export class ClickSynth implements MetronomeSink {
     gain.gain.linearRampToValueAtTime(accent ? 0.9 : subdivision ? 0.25 : 0.45, when + 0.001);
     gain.gain.exponentialRampToValueAtTime(0.001, when + BURST);
     oscillator.connect(gain).connect(this.output);
-    this.voices.add(oscillator, gain);
+    this.voices.add(oscillator, gain, when);
     oscillator.start(when);
     oscillator.stop(when + BURST);
   }
 
   silence(when: number): void {
     this.voices.cut(when);
+  }
+
+  cancelClicksFrom(when: number): void {
+    // The contract is `when >= currentTime`; an earlier time is taken as now.
+    this.voices.cancelFrom(Math.max(when, this.context.currentTime));
   }
 
   setVolume(volume: number): void {

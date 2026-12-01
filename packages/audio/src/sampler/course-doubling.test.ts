@@ -36,6 +36,7 @@ function event(
     beatIndex: 0,
     note: played,
     when,
+    due: when,
     duration,
     playbackTick: 0,
     durationTicks: 0,

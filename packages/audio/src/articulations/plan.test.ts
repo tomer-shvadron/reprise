@@ -489,6 +489,7 @@ describe('placeGraces', () => {
       beatIndex: 0,
       note: n,
       when: 2,
+      due: 2,
       duration: 0.5,
       playbackTick: 0,
       durationTicks: 960,

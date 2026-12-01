@@ -4,6 +4,7 @@ import {
   evaluateModulators,
   keyScaledTime,
 } from './region-map';
+import { holdAt } from '../effects/scheduled-value';
 import type { ModulatorDeltas, Region, RegionMap } from './region-map';
 
 /** -80 dB: the floor exponential ramps aim at, since they cannot reach zero. */
@@ -17,6 +18,8 @@ const MIN_CUTOFF_CENTS = 1500;
 const OPEN_CUTOFF_CENTS = 13_500;
 /** Q of a Butterworth low-pass in Web Audio's dB unit: the region filter at no resonance. */
 const BUTTERWORTH_Q_DB = -3.0103;
+/** How much earlier than a time `holdFrom` holds, so the events at the time itself are dropped (a fraction of a sample). */
+const HOLD_EARLIER = 1e-6;
 export const STEAL_FADE = 0.005;
 /** A string re-plucked: the new attack damps the old note this fast, whatever its release. */
 export const CHOKE_FADE = 0.015;
@@ -123,6 +126,11 @@ export interface VoiceStart {
   when: number;
   /** Seconds into the sample, for a retrigger that skips the attack. */
   offset?: number;
+  /**
+   * The context time the event that started the voice was handed out for (`NoteEvent.due`),
+   * `when` if absent: what `Sampler.cancelFrom` cancels by.
+   */
+  due?: number;
   /** 0 when the note has no string to choke. */
   string?: number;
   /** An editor preview: it chokes and is choked by previews only, never by the song's notes. */
@@ -172,6 +180,8 @@ export class Voice {
   readonly string: number;
   readonly preview: boolean;
   readonly startTime: number;
+  /** The time the event behind the voice is due; never after `startTime`. */
+  readonly due: number;
   /** The group that chokes this voice; a new note's own groups are read off its regions. */
   readonly offBy: number;
   readonly oneShot: boolean;
@@ -221,6 +231,7 @@ export class Voice {
     this.string = start.string ?? 0;
     this.preview = start.preview ?? false;
     this.startTime = when;
+    this.due = Math.min(start.due ?? when, when);
     this.offBy = region.offBy ?? region.exclusiveClass ?? 0;
     this.oneShot = region.oneShot ?? false;
     this.tail = start.tail ?? false;
@@ -374,6 +385,37 @@ export class Voice {
     gain.cancelScheduledValues(0);
     gain.setValueAtTime(0, 0);
     this.#source.stop(0);
+  }
+
+  /**
+   * Drops the automation a later note scheduled on this voice at `at` or after (its level, pitch
+   * and filter), keeping what came before, and the release tails that would start after `at`: the
+   * undo of a carry into a note that was cancelled. The envelope is left to the `release` the
+   * caller sends next.
+   *
+   * `cancelAndHoldAtTime(t)` keeps the events at exactly `t`, and the carrying note's first values
+   * are there, so the hold is placed a hair earlier: the events at `at` go with the rest, and a
+   * ramp of the first note that ends at `at` is held at its value there. The level's mirror, which
+   * a steal ranks by, drops the events at `at` too.
+   */
+  holdFrom(at: number): void {
+    if (this.#ended) return;
+    this.#cancelTails(at);
+    for (const param of [
+      this.#level.gain,
+      this.#source.detune,
+      this.#filter.frequency,
+      this.#filter.Q,
+      this.#filter.gain,
+    ]) {
+      holdAt(param, at - HOLD_EARLIER);
+    }
+    // Point 0 is the onset level: never dropped.
+    this.#gainEvents.splice(
+      1,
+      this.#gainEvents.length,
+      ...this.#gainEvents.slice(1).filter((event) => event.at < at),
+    );
   }
 
   #cancelTails(at: number): void {
