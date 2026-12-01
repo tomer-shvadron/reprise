@@ -3,7 +3,7 @@ import { render } from '@testing-library/react';
 import { expect } from 'vitest';
 import { page as browser, type Locator } from 'vitest/browser';
 
-import { ScorePage, loadScoreFonts } from '@/features/score';
+import { ScorePage, loadScoreFonts, systemPrimitivesOf } from '@/features/score';
 
 import '@/index.css';
 
@@ -48,7 +48,7 @@ export function paintPage(result: LayoutResult, pageIndex: number, theme: Theme)
       <ScorePage
         page={page}
         systems={systems}
-        primitives={result.primitives}
+        systemPrimitives={systems.map((system) => systemPrimitivesOf(result, system))}
         zoom={1}
         height={height}
         // A fractional width rounds up in the capture, whose last column is then the shell.
