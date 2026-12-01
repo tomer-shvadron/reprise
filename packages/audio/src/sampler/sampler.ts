@@ -4,7 +4,7 @@ import type { Id, Note, Track } from '@reprise/model';
 import { realtimeDefer } from '../effects/bypass-slot';
 import type { Defer } from '../effects/bypass-slot';
 import { chorusMixOf, reverbSendOf } from '../effects/presets';
-import type { EffectSpec } from '../effects/presets';
+import type { EffectSpec, MixSends } from '../effects/presets';
 import { ImpulseBank, ReverbBus } from '../effects/reverb-bus';
 import { ChannelStrip, MasterBus, applySolo } from './channel-strip';
 import type { StripEffects } from './channel-strip';
@@ -277,8 +277,8 @@ export class Sampler {
   }
 
   /** Moves a track's strip to the effects `spec`, glitch-free; `undefined` is no effects at all. */
-  setEffects(id: Id, spec: EffectSpec | undefined): void {
-    this.#state(id).strip.setEffects(spec);
+  setEffects(id: Id, spec: EffectSpec | undefined, driven?: MixSends): void {
+    this.#state(id).strip.setEffects(spec, driven);
   }
 
   get trackIds(): Id[] {
