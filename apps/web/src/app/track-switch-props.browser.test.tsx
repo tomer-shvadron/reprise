@@ -1,5 +1,5 @@
 import { largeScore } from '@reprise/model/testing';
-import { act } from '@testing-library/react';
+import { act, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { selectTrack } from '@/features/tracks/track-actions';
@@ -17,8 +17,8 @@ import { player } from '@/test/player-harness';
 /** React prefixes its component measures with a zero-width space. */
 const ZWSP = String.fromCodePoint(0x200b);
 
-interface MeasureOptions {
-  detail?: { devtools?: { properties?: readonly unknown[] } };
+interface MeasureDetail {
+  devtools?: { properties?: readonly unknown[] };
 }
 
 afterEach(() => {
@@ -27,7 +27,7 @@ afterEach(() => {
 
 describe('switching tracks in single-track view', () => {
   it('gives React small props to walk: no component holds the whole score', async () => {
-    const score = largeScore(2, 40);
+    const score = largeScore(2, 200);
     const [first, second] = score.tracks;
     if (!first || !second) throw new Error('the score needs two tracks');
     const p = player();
@@ -36,17 +36,30 @@ describe('switching tracks in single-track view', () => {
       p.services.document.getState().setSingleTrack(first.id);
     });
     await p.painted();
+    // A bounded view, so virtualization mounts a few systems of the long score, as in use: the
+    // slices are then a small part of the layout, and a layout prop put back stands out.
+    const region = screen.getByRole('region', { name: /^Score: / });
+    region.style.height = '500px';
+    await waitFor(() => {
+      expect(region.clientHeight).toBe(500);
+      expect(region.querySelectorAll('[data-system-id]').length).toBeLessThan(20);
+    });
 
     const entries = new Map<string, number>();
     const measure = performance.measure.bind(performance);
-    vi.spyOn(performance, 'measure').mockImplementation((name: string, options?: unknown) => {
-      const properties = (options as MeasureOptions | undefined)?.detail?.devtools?.properties;
-      if (properties) {
-        const component = name.startsWith(ZWSP) ? name.slice(1) : name;
-        entries.set(component, (entries.get(component) ?? 0) + properties.length);
-      }
-      return measure(name, options as PerformanceMeasureOptions);
-    });
+    vi.spyOn(performance, 'measure').mockImplementation(
+      (name: string, options?: string | PerformanceMeasureOptions) => {
+        // `detail` is `any` in lib.dom; React puts its devtools payload there.
+        const detail =
+          typeof options === 'object' ? (options.detail as MeasureDetail | undefined) : undefined;
+        const properties = detail?.devtools?.properties;
+        if (properties) {
+          const component = name.startsWith(ZWSP) ? name.slice(1) : name;
+          entries.set(component, (entries.get(component) ?? 0) + properties.length);
+        }
+        return measure(name, options);
+      },
+    );
 
     act(() => {
       selectTrack(p.services, second.id);
@@ -61,8 +74,10 @@ describe('switching tracks in single-track view', () => {
       view,
       `React reported no prop diff for ScoreView (${report}): its development performance track changed and this test needs rewriting`,
     ).toBeGreaterThan(0);
-    // ScoreView's own walk is the yardstick, so the bound does not depend on the score's size.
-    expect(total, `entries per component: ${report}`).toBeLessThanOrEqual(4 * view);
+    // ScoreView's own walk (the layout, which it keeps as a prop) is the yardstick, so the bound
+    // does not depend on the score's size. With a few systems mounted, the fixed code totals about
+    // 1.1x; one more component holding the layout adds a whole 1.0x and fails at about 2.1x.
+    expect(total, `entries per component: ${report}`).toBeLessThanOrEqual(1.6 * view);
     p.services.dispose();
   });
 });
