@@ -140,9 +140,9 @@ describe('the speed trainer on the real engine', () => {
     const { after } = await render('microtask');
 
     // The next pass was already scheduled at the old tempo, so its start is not at 200 percent. The
-    // miss is the part of one gap the cursor had already passed, between 0 and one scheduler tick
-    // by the timer's phase (1.1 ms with a 0.5 s window here), so the bound is the one the first test
-    // holds the trainer to, not a looser one.
-    expect(gaps(after).some((gap) => Math.abs(gap - 0.25) > 0.0005)).toBe(true);
+    // miss is the part of one gap the cursor had already passed, which depends only on where the
+    // driver's ticks fall (1.09 ms at a 0.5 s window, 2.02 ms at 0.2 s). The trainer path lands on
+    // 0.25 to within rounding, so any bound above that tells the two apart at any phase.
+    expect(gaps(after).some((gap) => Math.abs(gap - 0.25) > 1e-6)).toBe(true);
   });
 });
