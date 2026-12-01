@@ -16,6 +16,7 @@ import type { FilterSettings } from './voice';
 import { PREVIEW_LET_RING_SECONDS, PREVIEW_MIN_SECONDS } from '../sink';
 import type { HitEvent, InstrumentSink, MixEvent, NoteEvent, WahEvent } from '../sink';
 import type { RegionMap, RegionSelection } from './region-map';
+import type { MixSends } from '../effects/presets';
 import type { Instrument, Sampler, TrackParams, VoiceHandle } from './sampler';
 
 export interface SamplerSinkOptions {
@@ -31,6 +32,12 @@ export interface SamplerSinkOptions {
    * resolver, is a track with none (General MIDI), which plays as it always did.
    */
   voicingFor?: (track: Track) => Voicing | undefined;
+  /**
+   * Which of a track's reverb send and chorus mix the file drives, so a beat's `reverb` and
+   * `chorus` change moves them; `undefined`, or no resolver, ignores the change (a preset owns the
+   * sends, or the strip has not built them).
+   */
+  channelSendsOf?: (id: Id) => MixSends | undefined;
 }
 
 const NO_SETS: ReadonlySet<ArticulationSet> = new Set();
@@ -404,6 +411,19 @@ export function createSamplerSink(
     };
     if (volume) apply(volume, { volume: volume.value });
     if (pan) apply(pan, { pan: pan.value });
+    for (const [part, change] of [
+      ['reverb', event.mix.reverb],
+      ['chorus', event.mix.chorus],
+    ] as const) {
+      if (!change) continue;
+      const ramp = (change.duration ?? 0) * PPQ * secondsPerTick;
+      const ids = change.allTracks ? sampler.trackIds : [track.id];
+      for (const id of ids) {
+        if (options.channelSendsOf?.(id)?.[part]) {
+          sampler.setChannelSends(id, { [part]: change.value }, { at: when, ramp });
+        }
+      }
+    }
     const instrument = program === undefined ? undefined : options.instrumentOf?.(track, program);
     if (instrument) sampler.setInstrument(track.id, instrument, when);
   }

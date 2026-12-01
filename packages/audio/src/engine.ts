@@ -3,8 +3,9 @@ import type { Id, Score, Track } from '@reprise/model';
 import { ClickSynth } from './click-synth';
 import { GmBank } from './gm-bank';
 import { outputLatencyOf } from './output-latency';
-import { effectSpecOf } from './effects/presets';
-import type { EffectStage } from './effects/presets';
+import { mixSendsOf } from './effects/mix-sends';
+import { trackEffectsOf } from './effects/presets';
+import type { MixSends, EffectStage } from './effects/presets';
 import { Sampler } from './sampler/sampler';
 import type { Instrument, PreviewNote, PreviewOptions, TrackParams } from './sampler/sampler';
 import { createSamplerSink } from './sampler/sampler-sink';
@@ -196,7 +197,11 @@ export interface AudioEngine {
    * apply only where no preset does: a GM-tier track on the automatic path with the GM tier
    * bypass on. A preset owns the reverb and chorus wherever one applies, `off` included, on the
    * HQ tier and on a GM track with the bypass off. `setStageBypass` drops the part like a
-   * preset's. Applies to a loaded song at once.
+   * preset's. A beat's mixer change of reverb or chorus (`Beat.mix`) follows the same rule, per
+   * part: it moves the send or the chorus only where the file drives it, and a track whose beats
+   * raise one has it built at load, even at a starting level of 0. Applies to a loaded song at
+   * once; a switch during playback restores the starting levels until the next run start, seek
+   * or loop wrap.
    */
   setChannelEffects(on: boolean): void;
   /**
@@ -398,6 +403,8 @@ export function createAudioEngine(options: AudioEngineOptions): AudioEngine {
   let pendingPlay: { tick: number | undefined } | undefined;
   /** Session stage bypasses, by track. */
   let stageBypasses = new Map<Id, Set<EffectStage>>();
+  /** Per held track, the parts of its reverb send and chorus mix the file drives (beats move them). */
+  let fileSends = new Map<Id, MixSends>();
   let clickSettings = DEFAULT_CLICK_SETTINGS;
   let loads: InstrumentLoads = {};
   // Per track, so a second instrument change drops the first one's progress.
@@ -473,6 +480,17 @@ export function createAudioEngine(options: AudioEngineOptions): AudioEngine {
       const params = baselineOf(track);
       if (at === undefined) sampler.setTrack(track.id, params);
       else sampler.setTrack(track.id, { volume: params.volume, pan: params.pan }, { at });
+      const sends = fileSends.get(track.id);
+      if (sends?.reverb || sends?.chorus) {
+        sampler.setChannelSends(
+          track.id,
+          {
+            ...(sends.reverb && { reverb: track.channel.reverb }),
+            ...(sends.chorus && { chorus: track.channel.chorus }),
+          },
+          at === undefined ? undefined : { at },
+        );
+      }
     }
   }
 
@@ -482,13 +500,17 @@ export function createAudioEngine(options: AudioEngineOptions): AudioEngine {
     const { sampler } = live;
     const held = new Set(sampler.trackIds);
     const assignments = [...loadedPacks.values()].map((entry) => entry.assignment);
+    // The whole song, not just `tracks`: a change on any track can be `allTracks`.
+    const sends = mixSendsOf(attached?.tracks ?? tracks);
     for (const track of tracks) {
       if (!held.has(track.id)) continue;
-      const spec = effectSpecOf(
+      const { spec, sends: driven } = trackEffectsOf(
         track,
         { tier: tierOf(track, assignments), gmTierBypass, channelEffects: channelEffectsOn },
         stageBypasses.get(track.id),
+        sends.get(track.id),
       );
+      fileSends.set(track.id, driven);
       sampler.setEffects(track.id, spec);
     }
   }
@@ -535,6 +557,7 @@ export function createAudioEngine(options: AudioEngineOptions): AudioEngine {
       instrumentOf: (track, program) =>
         loadedPacks.has(track.id) ? undefined : bank?.instrument(track, program),
       voicingFor: (track) => loadedPacks.get(track.id)?.voicing,
+      channelSendsOf: (id) => fileSends.get(id),
     });
     const transport = createTransport({
       context,
@@ -1200,6 +1223,7 @@ export function createAudioEngine(options: AudioEngineOptions): AudioEngine {
       live?.transport.unload();
       overrides = {};
       stageBypasses = new Map();
+      fileSends = new Map();
       packLoads += 1;
       attaching = false;
       pendingPlay = undefined;

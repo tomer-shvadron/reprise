@@ -86,7 +86,7 @@ describe('beatSendsOf', () => {
 describe('mixSendsOf', () => {
   it('maps each track to its own parts', () => {
     const built = song([{ chorus: { value: 40 } }, { reverb: { value: 40 } }, undefined]);
-    const sends = mixSendsOf(built);
+    const sends = mixSendsOf(built.tracks);
     const [a, b, c] = built.tracks.map((track) => track.id);
     expect(sends.get(a ?? '')).toEqual({ reverb: false, chorus: true });
     expect(sends.get(b ?? '')).toEqual({ reverb: true, chorus: false });
@@ -96,7 +96,7 @@ describe('mixSendsOf', () => {
   it('spreads an allTracks change to every track', () => {
     const built = song([{ chorus: { value: 40, allTracks: true } }, undefined]);
     for (const track of built.tracks) {
-      expect(mixSendsOf(built).get(track.id)).toEqual({ reverb: false, chorus: true });
+      expect(mixSendsOf(built.tracks).get(track.id)).toEqual({ reverb: false, chorus: true });
     }
   });
 });

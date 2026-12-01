@@ -984,6 +984,298 @@ describe('effects chains', () => {
   });
 });
 
+describe('Beat.mix reverb and chorus', () => {
+  // The tests reason about when a change is handed out from the configured look-ahead, not a
+  // hard-coded 0.2 s, so a longer one does not break them.
+  const LOOKAHEAD = 0.2;
+  const BAR_SECONDS = 2;
+  const barStart = (bar: number) => START + bar * BAR_SECONDS;
+  const engineOptions = { engine: { lookahead: LOOKAHEAD } } as const;
+
+  interface TrackSpec {
+    reverb?: number;
+    chorus?: number;
+    preset?: string;
+  }
+
+  /** Quarters per track at 120 BPM; `mix` is the mix of each track's first beat of bar `bar`. */
+  function mixed(
+    tracks: readonly TrackSpec[],
+    options: { bars?: number; bar?: number; mix?: BeatSpec['mix'] | undefined; on?: number } = {},
+  ): Score {
+    const { channel } = createTrack('fretted');
+    const bars = options.bars ?? 3;
+    let builder = score().tempo(120);
+    tracks.forEach((spec, index) => {
+      builder = builder.track('guitar', {
+        program: 25,
+        channel: { ...channel, reverb: spec.reverb ?? 0, chorus: spec.chorus ?? 0 },
+        ...(spec.preset && { sound: { preset: spec.preset } }),
+      });
+      for (let bar = 0; bar < bars; bar++) {
+        builder = builder.bar();
+        for (let beat = 0; beat < 4; beat++) {
+          const carries = bar === (options.bar ?? 1) && beat === 0 && index === (options.on ?? 0);
+          builder = builder.beat(
+            '4',
+            [note(1, 3)],
+            carries && options.mix ? { mix: options.mix } : {},
+          );
+        }
+      }
+    });
+    return builder.build();
+  }
+
+  /** The largest |L - R| in a window: 0 for a centred mono signal, above it with a chorus. */
+  function side(buffer: AudioBuffer, from: number, to: number): number {
+    const left = buffer.getChannelData(0);
+    const right = buffer.getChannelData(1);
+    let max = 0;
+    for (let i = Math.round(from * SAMPLE_RATE); i < Math.round(to * SAMPLE_RATE); i += 1) {
+      max = Math.max(max, Math.abs((left[i] ?? 0) - (right[i] ?? 0)));
+    }
+    return max;
+  }
+
+  async function renderSong(
+    song: Score,
+    seconds: number,
+    before: (engine: AudioEngine) => void = () => undefined,
+  ) {
+    const ctx = await setup({ seconds, ...engineOptions });
+    before(ctx.engine);
+    await ctx.engine.load(song, GM);
+    ctx.engine.play();
+    const buffer = await ctx.render();
+    ctx.engine.dispose();
+    return buffer;
+  }
+
+  const same = (a: AudioBuffer, b: AudioBuffer) => {
+    const left = a.getChannelData(0);
+    const other = b.getChannelData(0);
+    return left.every((value, index) => value === other[index]);
+  };
+
+  const CHORUS = { chorus: { value: 127 } };
+
+  it('builds the chorus stage at load on a 0/0 GM track, and moves it at the beat', async () => {
+    const song = mixed([{}], { mix: CHORUS });
+    const { engine, render, live } = await setup({ seconds: 4, ...engineOptions });
+    await engine.load(song, GM);
+    engine.unlock();
+    expect(live().sampler.strip(trackOf(song))?.chain?.active).toEqual(['modulation']);
+    engine.play();
+    const buffer = await render();
+    expect(side(buffer, barStart(0) + 0.05, barStart(1) - LOOKAHEAD)).toBeLessThan(1e-6);
+    expect(side(buffer, barStart(1) + 0.3, barStart(2) - 0.05)).toBeGreaterThan(1e-3);
+    engine.dispose();
+  });
+
+  it('ignores the change under a named preset: the render is the same with and without it', async () => {
+    const tracks = [{ preset: 'clean' }];
+    const withChange = await renderSong(mixed(tracks, { mix: CHORUS }), 4);
+    const without = await renderSong(mixed(tracks), 4);
+    expect(same(withChange, without)).toBe(true);
+  });
+
+  it('ignores the change with the channel effects switched off', async () => {
+    const buffer = await renderSong(mixed([{}], { mix: CHORUS }), 4, (engine) => {
+      engine.setChannelEffects(false);
+    });
+    expect(rms(buffer, barStart(1) + 0.3, barStart(2) - 0.05)).toBeGreaterThan(1e-4);
+    expect(side(buffer, barStart(1) + 0.3, barStart(2) - 0.05)).toBeLessThan(1e-6);
+  });
+
+  it('ignores the change on an HQ track', async () => {
+    const run = async (mix: BeatSpec['mix'] | undefined) => {
+      const song = mixed([{}], { mix });
+      const { engine, render } = await setup({ seconds: 4, ...engineOptions });
+      const pack = syntheticSfzPack();
+      await engine.load(song, {
+        tier: 'hq',
+        packs: [
+          {
+            trackId: trackOf(song),
+            pack: { id: 'steelpack001', files: pack.files },
+            entries: { default: 'default.sfz' },
+          },
+        ],
+      });
+      engine.play();
+      const buffer = await render();
+      engine.dispose();
+      return buffer;
+    };
+    expect(same(await run(CHORUS), await run(undefined))).toBe(true);
+  });
+
+  it('replays bar 1 at the baseline after a seek during a chorus ramp', async () => {
+    const song = mixed([{}], { mix: { chorus: { value: 127, duration: 2 } }, bars: 3 });
+    const { engine, render } = await setup({ seconds: 4.2, ...engineOptions });
+    await engine.load(song, GM);
+    engine.play();
+    const buffer = await render([
+      {
+        at: barStart(1) + 0.4,
+        run: () => {
+          engine.seek(0);
+        },
+      },
+    ]);
+    // After the cut, bar 1 plays again, before any beat that raises the chorus.
+    expect(side(buffer, barStart(1) + 0.7, 4.1)).toBeLessThan(1e-6);
+    engine.dispose();
+  });
+
+  it('has the change in effect from the start when playing from a later bar', async () => {
+    const song = mixed([{}], { mix: CHORUS, bars: 3 });
+    const { engine, render } = await setup({ seconds: 1.5, ...engineOptions });
+    await engine.load(song, GM);
+    engine.play(2 * 4 * PPQ);
+    const buffer = await render();
+    expect(side(buffer, START + 0.3, 1.4)).toBeGreaterThan(1e-3);
+    engine.dispose();
+  });
+
+  it('is back at the baseline for a note previewed after a stop', async () => {
+    const song = mixed([{}], { mix: CHORUS });
+    const { engine, render } = await setup({ seconds: 4, ...engineOptions });
+    await engine.load(song, GM);
+    engine.play();
+    const buffer = await render([
+      {
+        at: barStart(1) + 0.4,
+        run: () => {
+          engine.stop();
+        },
+      },
+      {
+        at: 3.3,
+        run: () => {
+          engine.previewNote(trackOf(song), { string: 1, fret: 3 });
+        },
+      },
+    ]);
+    expect(rms(buffer, 3.35, 3.9)).toBeGreaterThan(1e-4);
+    expect(side(buffer, 3.35, 3.9)).toBeLessThan(1e-6);
+    engine.dispose();
+  });
+
+  it('resets at a loop wrap', async () => {
+    const song = mixed([{}], { mix: CHORUS, bars: 2 });
+    const [first, second] = song.masterBars;
+    if (!first || !second) throw new Error('two bars expected');
+    const { engine, render } = await setup({ seconds: 8, ...engineOptions });
+    await engine.load(song, GM);
+    engine.setLoop({ startBar: first.id, endBar: second.id });
+    engine.play();
+    const buffer = await render();
+    const pass = 2 * BAR_SECONDS;
+    for (const lap of [0, 1]) {
+      expect(
+        side(buffer, barStart(0) + lap * pass + 0.1, barStart(1) + lap * pass - 0.3),
+      ).toBeLessThan(1e-6);
+      expect(
+        side(buffer, barStart(1) + lap * pass + 0.3, barStart(2) + lap * pass - 0.1),
+      ).toBeGreaterThan(1e-3);
+    }
+    engine.dispose();
+  });
+
+  it('moves the file-driven tracks an allTracks reverb change reaches, and not a preset track', async () => {
+    const song = mixed([{}, { reverb: 30 }, { preset: 'clean' }], {
+      mix: { reverb: { value: 100, allTracks: true } },
+    });
+    const [a, b, c] = song.tracks.map((track) => track.id);
+    const { engine, render, live } = await setup({ seconds: 3, ...engineOptions });
+    await engine.load(song, GM);
+    const { sampler } = live();
+    const moved = vi.spyOn(sampler, 'setChannelSends');
+    engine.play();
+    await render();
+    const ids = new Set(moved.mock.calls.map(([id]) => id));
+    expect(ids).toEqual(new Set([a, b]));
+    expect(ids.has(c ?? '')).toBe(false);
+    engine.dispose();
+  });
+
+  it('never calls setChannelSends for a song with no reverb or chorus change', async () => {
+    const { channel } = createTrack('fretted');
+    let builder = score()
+      .tempo(120)
+      .track('guitar', { program: 25, channel: { ...channel, reverb: 100, chorus: 50 } });
+    for (let bar = 0; bar < 3; bar++) {
+      builder = builder.bar();
+      for (let beat = 0; beat < 4; beat++) {
+        const mix =
+          bar === 1 && beat === 0
+            ? { volume: { value: 60, duration: 2 }, pan: { value: 30 }, program: 26 }
+            : {};
+        builder = builder.beat('4', [note(1, 3)], { mix });
+      }
+    }
+    const song = builder.build();
+    const id = trackOf(song);
+    const [first, second] = song.masterBars;
+    if (!first || !second) throw new Error('two bars expected');
+    const { engine, render, live } = await setup({ seconds: 8, ...engineOptions });
+    await engine.load(song, GM);
+    engine.unlock();
+    const { sampler } = live();
+    const strip = sampler.strip(id);
+    if (!strip) throw new Error('no strip');
+    const spies = [vi.spyOn(sampler, 'setChannelSends'), vi.spyOn(strip, 'setChannelSends')];
+    expect(strip.chain?.active).toEqual(['modulation']);
+    expect(strip.reverbSend).toBeDefined();
+    engine.play();
+    await render([
+      {
+        at: 1,
+        run: () => {
+          engine.seek(PPQ * 4);
+        },
+      },
+      {
+        at: 1.5,
+        run: () => {
+          engine.pause();
+        },
+      },
+      {
+        at: 2,
+        run: () => {
+          engine.play();
+        },
+      },
+      {
+        at: 3,
+        run: () => {
+          engine.stop();
+        },
+      },
+      {
+        at: 3.2,
+        run: () => {
+          engine.setLoop({ startBar: first.id, endBar: second.id });
+          engine.play();
+        },
+      },
+      {
+        at: 7,
+        run: () => {
+          engine.stop();
+        },
+      },
+    ]);
+    for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+    expect(strip.chain?.active).toEqual(['modulation']);
+    expect(strip.reverbSend).toBeDefined();
+    engine.dispose();
+  });
+});
+
 describe('pack assignments', () => {
   const MIB = 1024 * 1024;
   const assignment = (

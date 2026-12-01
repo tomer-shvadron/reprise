@@ -1,4 +1,4 @@
-import type { Id, Score, Track } from '@reprise/model';
+import type { Id, Track } from '@reprise/model';
 
 import type { MixSends } from './presets';
 
@@ -43,8 +43,8 @@ export function beatSendsOf(track: Track): BeatSends {
 }
 
 /** Per track, the sends some beat of the song raises: an `allTracks` change counts for every track. */
-export function mixSendsOf(score: Pick<Score, 'tracks'>): Map<Id, MixSends> {
-  const scans = score.tracks.map((track) => ({ id: track.id, ...beatSendsOf(track) }));
+export function mixSendsOf(tracks: readonly Track[]): Map<Id, MixSends> {
+  const scans = tracks.map((track) => ({ id: track.id, ...beatSendsOf(track) }));
   const allReverb = scans.some((scan) => scan.allReverb);
   const allChorus = scans.some((scan) => scan.allChorus);
   return new Map(
