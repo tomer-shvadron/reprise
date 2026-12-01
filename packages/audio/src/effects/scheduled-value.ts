@@ -86,7 +86,7 @@ export function holdAt(param: AudioParam, when: number): void {
  * Drops every target at or after `when` (a change handed out for that moment is sent again), and
  * lets a ramp already moving at `when` run on to its written end: it is held there and re-issued
  * as the same line, so the value neither freezes nor jumps. Nothing is called on the param when
- * nothing at or after `when` is scheduled and no ramp is moving across it. Unlike `cancelTargets`
+ * nothing at or after `when` is scheduled, a ramp moving across `when` included. Unlike `cancelTargets`
  * a target at `when` itself goes, and a seek's glide to the earlier value is not used.
  */
 export function cancelTargetsFrom(
@@ -98,7 +98,8 @@ export function cancelTargetsFrom(
   const kept = targets.filter((target) => target.at < when);
   const moving = targetAt(kept, when);
   const running = moving !== undefined && moving.end > when;
-  if (kept.length === targets.length && !running) return kept;
+  // A ramp moving across `when` with nothing dropped runs to its end on its own.
+  if (kept.length === targets.length) return kept;
   const held = hasHold(param);
   holdAt(param, when);
   if (moving && running) {

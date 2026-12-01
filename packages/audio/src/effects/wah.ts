@@ -120,15 +120,15 @@ export class WahPedal {
     for (const param of [this.filter.frequency, this.#dry.gain, this.#wet.gain])
       holdAt(param, when);
     if (!last) return;
-    const on = last.state !== 'off';
+    const { state } = last;
+    const on = state !== 'off';
     if (last.restore) {
       const tc = restoreSeconds / 3;
-      if (on && last.state !== 'off')
-        this.filter.frequency.setTargetAtTime(CENTRE[last.state], when, tc);
+      if (state !== 'off') this.filter.frequency.setTargetAtTime(CENTRE[state], when, tc);
       this.#dry.gain.setTargetAtTime(on ? 0 : 1, when, tc);
       this.#wet.gain.setTargetAtTime(on ? 1 : 0, when, tc);
-    } else if (on && last.wasEngaged && last.state !== 'off') {
-      this.filter.frequency.setTargetAtTime(CENTRE[last.state], when, glide);
+    } else if (state !== 'off' && last.wasEngaged) {
+      this.filter.frequency.setTargetAtTime(CENTRE[state], when, glide);
     } else if (on !== last.wasEngaged && last.at + FADE_SECONDS > when) {
       this.#dry.gain.linearRampToValueAtTime(on ? 0 : 1, last.at + FADE_SECONDS);
       this.#wet.gain.linearRampToValueAtTime(on ? 1 : 0, last.at + FADE_SECONDS);

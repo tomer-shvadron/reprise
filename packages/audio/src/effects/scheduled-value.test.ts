@@ -280,4 +280,24 @@ describe('ScheduledValue.cancelFrom', () => {
     expect(calls).toEqual([]);
     expect(lane.value).toBe(0.3);
   });
+
+  it('calls nothing either when only a ramp is moving across the cut', () => {
+    const calls: string[] = [];
+    const record = (name: string) => () => {
+      calls.push(name);
+    };
+    const param = {
+      setValueAtTime: record('setValueAtTime'),
+      linearRampToValueAtTime: record('linearRampToValueAtTime'),
+      setTargetAtTime: record('setTargetAtTime'),
+      cancelAndHoldAtTime: record('cancelAndHoldAtTime'),
+      cancelScheduledValues: record('cancelScheduledValues'),
+    } as unknown as AudioParam;
+    const lane = new ScheduledValue({ currentTime: 0 } as BaseAudioContext, [{ param }], 0.1);
+    // 0.4 to 0.8: running at 0.6, with nothing at or after it to drop.
+    lane.set(0.3, 0.4, 0.4);
+    calls.length = 0;
+    lane.cancelFrom(0.6);
+    expect(calls).toEqual([]);
+  });
 });

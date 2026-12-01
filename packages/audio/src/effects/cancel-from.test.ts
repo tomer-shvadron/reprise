@@ -337,6 +337,59 @@ describe('Sampler.cancelFrom on the wah pedal', () => {
     expect(rms(left, 0.6, 0.85)).toBeLessThan(0.3 * rms(plain, 0.6, 0.85));
   });
 
+  /** The signal with `schedule` and the cut at 0.46, against the same without the cancelled change. */
+  async function acrossTheCut(kept: Script, cancelled: Script) {
+    const [reference] = await run(undefined, NOTE, kept, [], 2, HIGH_KEY);
+    const [cut] = await run(
+      undefined,
+      NOTE,
+      (sampler) => {
+        kept(sampler);
+        cancelled(sampler);
+      },
+      [
+        [
+          0.3,
+          (sampler) => {
+            sampler.cancelFrom(0.46);
+          },
+        ],
+      ],
+      2,
+      HIGH_KEY,
+    );
+    return { reference, cut };
+  }
+
+  it('lets a glide between marks moving across the cut finish', async () => {
+    // Closed to open at 0.45, a time constant of 40 ms: the cut at 0.46 is a quarter of the way.
+    const { reference, cut } = await acrossTheCut(
+      (sampler) => {
+        sampler.setWah('a', 'closed', 0.2);
+        sampler.setWah('a', 'open', 0.45);
+      },
+      (sampler) => {
+        sampler.setWah('a', 'off', 0.9);
+      },
+    );
+    expect(rms(reference, 0.7, 0.85)).toBeGreaterThan(0.01);
+    near(rms(cut, 0.7, 0.85), rms(reference, 0.7, 0.85), 0.03);
+  });
+
+  it('lets a restore moving across the cut settle', async () => {
+    // A restore to off at 0.455 settles over 20 ms: the cut at 0.46 falls inside it.
+    const { reference, cut } = await acrossTheCut(
+      (sampler) => {
+        sampler.setWah('a', 'open', 0.1);
+        sampler.setWah('a', 'off', 0.455, true);
+      },
+      (sampler) => {
+        sampler.setWah('a', 'closed', 0.9);
+      },
+    );
+    near(rms(cut, 0.6, 0.85), rms(reference, 0.6, 0.85), 0.03);
+  });
+
   it('builds no pedal and calls nothing on a strip that never had one', () => {
     const sampler = new Sampler(offline(1));
     sampler.addTrack(strip, sineInstrument());
