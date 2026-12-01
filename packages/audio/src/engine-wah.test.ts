@@ -88,7 +88,10 @@ describe('wah marks through the engine', () => {
     });
     // The second run starts when `play` ran, at a suspension after 1 s: its offset from the plain
     // render's first note is the difference of the first notes' times.
-    const first = restarted.scheduled.find((n) => n.when >= 1);
+    // Not by time alone: the first run handed out its beat at 1.1 s before the stop (a 0.5 s window
+    // reaches it), and the stop cancelled it. The second run's first note is the second one at the
+    // start of the song.
+    const first = restarted.scheduled.filter((n) => n.masterBarIndex === 0 && n.beatIndex === 0)[1];
     const offset = (first?.when ?? Number.NaN) - (plain.scheduled[0]?.when ?? Number.NaN);
     for (const beat of [1, 2, 5]) {
       const from = START + beat * 0.5 + 0.05;

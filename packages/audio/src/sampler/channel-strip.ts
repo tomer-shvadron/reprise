@@ -70,6 +70,8 @@ export class ChannelStrip {
   #sendLane: ScheduledValue | undefined;
   /** Whether the send stays connected, at 0 too: the file's reverb drives it. */
   #sendHeld = false;
+  #sendLevel = 0;
+  #sendWasHeld = false;
   #wah: WahPedal | undefined;
   #previewWah: WahPedal | undefined;
 
@@ -208,6 +210,9 @@ export class ChannelStrip {
 
   /** `hold` keeps the send connected at 0, for a track whose beats raise it later. */
   #setSend(level: number, hold: boolean): void {
+    let moved = level !== this.#sendLevel || hold !== this.#sendWasHeld;
+    this.#sendLevel = level;
+    this.#sendWasHeld = hold;
     this.#sendHeld = level > 0 || hold;
     if (this.#sendHeld) {
       if (!this.#send) {
@@ -217,10 +222,14 @@ export class ChannelStrip {
         send.connect(this.#effects.reverb());
         this.#send = send;
         this.#sendLane = new ScheduledValue(this.#context, [{ param: send.gain }], 0);
+        moved = true;
       }
-      // A beat's change handed out before this one must not land over it (a preset chosen mid-song).
-      this.#sendLane?.cancelAfter(this.#context.currentTime);
-      this.#sendLane?.set(level);
+      // A beat's change handed out before this one must not land over it (a preset chosen mid-song),
+      // but an edit that leaves the send as it was keeps them (#542: a 0.5 s window holds more).
+      if (moved) {
+        this.#sendLane?.cancelAfter(this.#context.currentTime);
+        this.#sendLane?.set(level);
+      }
       return;
     }
     const send = this.#send;

@@ -16,7 +16,7 @@ import {
 import type { Anchor, Pace, Run } from './scheduler';
 import { PREVIEW_LET_RING_SECONDS, PREVIEW_MIN_SECONDS } from './sink';
 import type { InstrumentSink, MetronomeSink } from './sink';
-import { frameTicker, workerTicker } from './ticker';
+import { SCHEDULER_LOOKAHEAD, frameTicker, workerTicker } from './ticker';
 import type { Ticker } from './ticker';
 import { createTimeline, loopRange } from './timeline';
 import type { TickRange, Timeline } from './timeline';
@@ -94,7 +94,7 @@ export interface TransportOptions {
   scheduler?: Ticker;
   /** Drives position events; defaults to animation frames. */
   frames?: Ticker;
-  /** Seconds of audio scheduled ahead of `currentTime`; 0.2 by default. */
+  /** Seconds of audio scheduled ahead of `currentTime`; `SCHEDULER_LOOKAHEAD` (0.5) by default. */
   lookahead?: number;
   /** Seconds between `play` or `seek` and the first sound; 0.03 by default. */
   startLatency?: number;
@@ -108,7 +108,7 @@ export function createTransport(options: TransportOptions): Transport {
   const countInSink = options.countIn ?? new ClickSynth(context);
   const schedulerTicker = options.scheduler ?? workerTicker(25);
   const frames = options.frames ?? frameTicker();
-  const lookahead = options.lookahead ?? 0.2;
+  const lookahead = options.lookahead ?? SCHEDULER_LOOKAHEAD;
   /** Seconds past a previewed voice's release before its pedal is undone. */
   const PREVIEW_RELEASE_MARGIN = 0.3;
   const startLatency = options.startLatency ?? 0.03;

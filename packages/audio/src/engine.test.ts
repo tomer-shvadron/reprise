@@ -21,6 +21,7 @@ import type {
   PositionEvent,
 } from './engine';
 import { drive, manualTicker } from './offline-driver';
+import { SCHEDULER_LOOKAHEAD } from './ticker';
 import { channelVolumeToGain } from './sampler/sampler';
 import { GM_BUDGET_BYTES } from './samples/managed-sample-source';
 import { Sf2Soundfont } from './sf2/soundfont';
@@ -985,12 +986,9 @@ describe('effects chains', () => {
 });
 
 describe('Beat.mix reverb and chorus', () => {
-  // The tests reason about when a change is handed out from the configured look-ahead, not a
-  // hard-coded 0.2 s, and hold at 0.5 s too (#542).
-  const LOOKAHEAD = 0.5;
+  // Run at the default look-ahead, `SCHEDULER_LOOKAHEAD`, and follow it (#542).
   const BAR_SECONDS = 2;
   const barStart = (bar: number) => START + bar * BAR_SECONDS;
-  const engineOptions = { engine: { lookahead: LOOKAHEAD } } as const;
 
   interface TrackSpec {
     reverb?: number;
@@ -1044,7 +1042,7 @@ describe('Beat.mix reverb and chorus', () => {
     seconds: number,
     options: { before?: (engine: AudioEngine) => void; load?: LoadOptions } = {},
   ) {
-    const ctx = await setup({ seconds, ...engineOptions });
+    const ctx = await setup({ seconds });
     options.before?.(ctx.engine);
     await ctx.engine.load(song, options.load ?? GM);
     const calls = vi.spyOn(ctx.live().sampler, 'setChannelSends');
@@ -1059,7 +1057,7 @@ describe('Beat.mix reverb and chorus', () => {
 
   it('builds the chorus stage at load on a 0/0 GM track, and moves it at the beat', async () => {
     const song = mixed([{}], { mix: CHORUS });
-    const { engine, render, live } = await setup({ seconds: 4, ...engineOptions });
+    const { engine, render, live } = await setup({ seconds: 4 });
     await engine.load(song, GM);
     engine.unlock();
     expect(live().sampler.strip(trackOf(song))?.chain?.active).toEqual(['modulation']);
@@ -1127,7 +1125,7 @@ describe('Beat.mix reverb and chorus', () => {
 
   it('replays bar 1 at the baseline after a seek during a chorus ramp', async () => {
     const song = mixed([{}], { mix: { chorus: { value: 127, duration: 2 } }, bars: 3 });
-    const { engine, render } = await setup({ seconds: 4.2, ...engineOptions });
+    const { engine, render } = await setup({ seconds: 4.2 });
     await engine.load(song, GM);
     engine.play();
     const buffer = await render([
@@ -1145,7 +1143,7 @@ describe('Beat.mix reverb and chorus', () => {
 
   it('has the change in effect from the start when playing from a later bar', async () => {
     const song = mixed([{}], { mix: CHORUS, bars: 3 });
-    const { engine, render } = await setup({ seconds: 1.5, ...engineOptions });
+    const { engine, render } = await setup({ seconds: 1.5 });
     await engine.load(song, GM);
     engine.play(2 * 4 * PPQ);
     const buffer = await render();
@@ -1155,7 +1153,7 @@ describe('Beat.mix reverb and chorus', () => {
 
   it('is back at the baseline for a note previewed after a stop', async () => {
     const song = mixed([{}], { mix: CHORUS });
-    const { engine, render } = await setup({ seconds: 4, ...engineOptions });
+    const { engine, render } = await setup({ seconds: 4 });
     await engine.load(song, GM);
     engine.play();
     const buffer = await render([
@@ -1181,7 +1179,7 @@ describe('Beat.mix reverb and chorus', () => {
     const song = mixed([{}], { mix: CHORUS, bars: 2 });
     const [first, second] = song.masterBars;
     if (!first || !second) throw new Error('two bars expected');
-    const { engine, render } = await setup({ seconds: 8, ...engineOptions });
+    const { engine, render } = await setup({ seconds: 8 });
     await engine.load(song, GM);
     engine.setLoop({ startBar: first.id, endBar: second.id });
     engine.play();
@@ -1203,7 +1201,7 @@ describe('Beat.mix reverb and chorus', () => {
       mix: { reverb: { value: 100, allTracks: true } },
     });
     const [a, b, c] = song.tracks.map((track) => track.id);
-    const { engine, render, live } = await setup({ seconds: 3, ...engineOptions });
+    const { engine, render, live } = await setup({ seconds: 3 });
     await engine.load(song, GM);
     const { sampler } = live();
     const moved = vi.spyOn(sampler, 'setChannelSends');
@@ -1215,6 +1213,102 @@ describe('Beat.mix reverb and chorus', () => {
     );
     expect(ids).toEqual(new Set([a, b]));
     expect(ids.has(c ?? '')).toBe(false);
+    engine.dispose();
+  });
+
+  describe("an edit during playback, a beat's change not yet in effect", () => {
+    // The change at bar 1 is handed out SCHEDULER_LOOKAHEAD before it, so an edit 0.35 s before the
+    // beat comes after the hand-out for any look-ahead above that (#542).
+    const EDIT_AT = barStart(1) - 0.35;
+
+    async function editAt(song: Score, edit: (current: Score) => Score) {
+      const { engine, render } = await setup({ seconds: 4 });
+      await engine.load(song, GM);
+      engine.play();
+      const buffer = await render([
+        {
+          at: EDIT_AT,
+          run: () => {
+            void engine.load(edit(song), GM);
+          },
+        },
+      ]);
+      engine.dispose();
+      return buffer;
+    }
+
+    it('keeps the chorus change when the edit leaves the part file-driven (a reverb edit)', async () => {
+      const song = mixed([{ reverb: 30 }], { mix: CHORUS });
+      const buffer = await editAt(
+        song,
+        (current) =>
+          applyCommand(
+            current,
+            setTrackProperties({ trackId: trackOf(current) }, { channel: { reverb: 40 } }),
+          ).score,
+      );
+      expect(side(buffer, barStart(1) + 0.3, barStart(2) - 0.05)).toBeGreaterThan(1e-3);
+    });
+
+    it('keeps a reverb change when the edit moves only the chorus level', async () => {
+      const song = mixed([{ chorus: 20 }], { mix: { reverb: { value: 127 } } });
+      const { engine, render, live } = await setup({ seconds: 4 });
+      await engine.load(song, GM);
+      engine.unlock();
+      const id = trackOf(song);
+      engine.play();
+      let send = -1;
+      await render([
+        {
+          at: EDIT_AT,
+          run: () => {
+            void engine.load(
+              applyCommand(song, setTrackProperties({ trackId: id }, { channel: { chorus: 40 } }))
+                .score,
+              GM,
+            );
+          },
+        },
+        {
+          at: barStart(1) + 0.3,
+          run: () => {
+            send = live().sampler.strip(id)?.reverbSend?.gain.value ?? -1;
+          },
+        },
+      ]);
+      expect(send).toBeGreaterThan(0.01);
+      engine.dispose();
+    });
+  });
+
+  it('ends each pass of a loop shorter than the look-ahead at the right level', async () => {
+    // Two 1/4 bars at 300 BPM: a 0.4 s pass, so a wrap's baseline restore and the next pass's
+    // first handed-out change fall in one tick. The second bar raises the chorus.
+    const { channel } = createTrack('fretted');
+    let builder = score()
+      .tempo(300)
+      .timeSignature(1, 4)
+      .track('guitar', {
+        program: 25,
+        channel: { ...channel, reverb: 0, chorus: 0 },
+      });
+    for (let bar = 0; bar < 2; bar++) {
+      builder = builder.bar().beat('4', [note(1, 3)], bar === 1 ? { mix: CHORUS } : {});
+    }
+    const song = builder.build();
+    const [first, second] = song.masterBars;
+    if (!first || !second) throw new Error('two bars expected');
+    expect(0.4).toBeLessThan(SCHEDULER_LOOKAHEAD);
+    const { engine, render } = await setup({ seconds: 3 });
+    await engine.load(song, GM);
+    engine.setLoop({ startBar: first.id, endBar: second.id });
+    engine.play();
+    const buffer = await render();
+    for (const lap of [1, 2, 3, 4]) {
+      const at = START + lap * 0.4;
+      expect(side(buffer, at + 0.08, at + 0.17)).toBeLessThan(1e-6);
+      expect(side(buffer, at + 0.28, at + 0.39)).toBeGreaterThan(2e-4);
+    }
     engine.dispose();
   });
 
@@ -1237,7 +1331,7 @@ describe('Beat.mix reverb and chorus', () => {
     const id = trackOf(song);
     const [first, second] = song.masterBars;
     if (!first || !second) throw new Error('two bars expected');
-    const { engine, render, live } = await setup({ seconds: 10, ...engineOptions });
+    const { engine, render, live } = await setup({ seconds: 10 });
     await engine.load(song, GM);
     engine.unlock();
     const { sampler } = live();

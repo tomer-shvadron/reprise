@@ -1,3 +1,4 @@
+import { SCHEDULER_LOOKAHEAD } from '@reprise/audio';
 import { debugAudioEngine } from '@reprise/audio/testing';
 import { write } from '@reprise/formats';
 import { note, score } from '@reprise/model/testing';
@@ -15,7 +16,7 @@ import { createSpeedTrainer } from './speed-trainer-store';
 const SAMPLE_RATE = 44_100;
 const START = 0.1;
 /** The scheduler's lookahead and one driver step (1024 frames), which bound how early the event is. */
-const LOOKAHEAD = 0.2;
+const LOOKAHEAD = SCHEDULER_LOOKAHEAD;
 const STEP = 1024 / SAMPLE_RATE;
 
 const synthetic = fetchSyntheticSf2();
@@ -31,7 +32,7 @@ function quarters() {
 }
 
 /** One 4.6 s offline render of pass 1 at 100 percent and the passes after at 200 percent. */
-async function render(step: 'trainer' | 'microtask') {
+async function render(step: 'trainer' | 'microtask' | 'press') {
   const scheduler = manualTicker();
   const frames = manualTicker();
   const context = new OfflineAudioContext({
@@ -79,7 +80,8 @@ async function render(step: 'trainer' | 'microtask') {
   });
 
   const trainer = createSpeedTrainer(services);
-  if (step === 'trainer') {
+  const recorded = vi.spyOn(services.practice.getState(), 'recordStep');
+  if (step !== 'microtask') {
     trainer
       .getState()
       .setConfig({ unit: 'percent', start: 100, step: 100, target: 200, repsPerStep: 1 });
@@ -97,7 +99,31 @@ async function render(step: 'trainer' | 'microtask') {
     services.audio.stop();
     services.audio.play();
   }
-  await drive(context, { tickers: [scheduler, frames] });
+  // The press, after the first loop event has arrived and before its wrap is heard.
+  let atWrap = { recorded: 0, stepIndex: -1, tempo: services.playback.getState().settings.tempo };
+  const actions =
+    step === 'press'
+      ? [
+          {
+            at: START + 2 - 0.2,
+            run: () => {
+              trainer.getState().markMissed();
+            },
+          },
+          {
+            // The wrap is heard at 2.1 s: the pass it ends was marked missed, so nothing is recorded.
+            at: START + 2 + 0.3,
+            run: () => {
+              atWrap = {
+                recorded: recorded.mock.calls.length,
+                stepIndex: trainer.getState().stepIndex,
+                tempo: services.playback.getState().settings.tempo,
+              };
+            },
+          },
+        ]
+      : [];
+  await drive(context, { tickers: [scheduler, frames], actions });
   services.dispose();
 
   const first = loops[0];
@@ -107,6 +133,7 @@ async function render(step: 'trainer' | 'microtask') {
     first,
     onsets,
     status: trainer.getState().status,
+    atWrap,
     before: whens.filter((when) => when < first.when - 1e-6),
     after: whens.filter((when) => when >= first.when - 1e-6),
   };
@@ -135,10 +162,30 @@ describe('the speed trainer on the real engine', () => {
     console.info(`speed trainer loop event lead: ${(lead * 1000).toFixed(1)} ms`);
   });
 
+  it('takes a step back when the ending pass is marked missed before its wrap is heard', async () => {
+    const { first, onsets, status, atWrap } = await render('press');
+
+    expect(first.arrivedAt).toBeLessThan(first.when - 0.2);
+    expect(first.when - first.arrivedAt).toBeLessThanOrEqual(LOOKAHEAD + STEP + 1e-6);
+    expect(atWrap.stepIndex).toBe(0);
+    expect(atWrap.tempo).toEqual({ mode: 'percent', value: 100 });
+    expect(atWrap.recorded).toBe(0);
+    expect(status).not.toBe('idle');
+    // From the take-back's cursor on, the notes are at 100 percent again.
+    const settled = onsets
+      .map((onset) => onset.when)
+      .filter((when) => when > first.when + 0.6 && when < first.when + 1.4);
+    expect(settled.length).toBeGreaterThanOrEqual(2);
+    for (const gap of gaps(settled)) expect(gap).toBeCloseTo(0.5, 3);
+  });
+
   it('would miss the boundary if the step ran after the notification, from a microtask', async () => {
     const { after } = await render('microtask');
 
-    // The next pass was already scheduled at the old tempo, so its start is not at 200 percent.
-    expect(gaps(after).some((gap) => Math.abs(gap - 0.25) > 0.002)).toBe(true);
+    // The next pass was already scheduled at the old tempo, so its start is not at 200 percent. The
+    // miss is the part of one gap the cursor had already passed, which depends only on where the
+    // driver's ticks fall (1.09 ms at a 0.5 s window, 2.02 ms at 0.2 s). The trainer path lands on
+    // 0.25 to within rounding, so any bound above that tells the two apart at any phase.
+    expect(gaps(after).some((gap) => Math.abs(gap - 0.25) > 1e-6)).toBe(true);
   });
 });
