@@ -46,6 +46,13 @@ export interface E2eProbe {
   writes: { name: string; size: number }[];
   contexts: AudioContext[];
   level(): { rms: number; peak: number; state: AudioContextState | 'none' };
+  /** Starts a new window for `heard`: forgets what has sounded so far. */
+  mark(): void;
+  /**
+   * The loudest block RMS (1024 frames) the master bus carried since the last `mark`, whenever
+   * it sounded, so a short one-shot cannot decay between two polls.
+   */
+  heard(): number;
   peakWhile(field: ReadoutField, text: string): Promise<number>;
   beatInterval(changes: number): Promise<number>;
   /** Every bar the readout shows until it has jumped from `from` back to `to` `times` times. */
@@ -80,6 +87,7 @@ export function installPageHooks(): void {
   });
 
   // Each realtime context's destination is reached through a gain that also feeds an analyser.
+  let heardRms = 0;
   const taps = new WeakMap<BaseAudioContext, { gain: GainNode; analyser: AnalyserNode }>();
   const connect = Reflect.get(AudioNode.prototype, 'connect');
   const disconnect = Reflect.get(AudioNode.prototype, 'disconnect');
@@ -91,6 +99,22 @@ export function installPageHooks(): void {
       analyser.fftSize = 2048;
       Reflect.apply(connect, gain, [context.destination]);
       Reflect.apply(connect, gain, [analyser]);
+      // A block meter that runs on every audio block, not only when the test polls: a one-shot
+      // such as a previewed note is over before a poll. It is wired to the destination to run
+      // and outputs silence.
+      // ScriptProcessorNode is deprecated, but it is the one meter that needs no module load and
+      // is exact per block; the suite runs in Chromium, which keeps it.
+      /* eslint-disable @typescript-eslint/no-deprecated */
+      const meter = context.createScriptProcessor(1024, 1, 1);
+      meter.onaudioprocess = (event) => {
+        const block = event.inputBuffer;
+        let sum = 0;
+        for (const sample of block.getChannelData(0)) sum += sample * sample;
+        heardRms = Math.max(heardRms, Math.sqrt(sum / block.length));
+      };
+      /* eslint-enable @typescript-eslint/no-deprecated */
+      Reflect.apply(connect, gain, [meter]);
+      Reflect.apply(connect, meter, [context.destination]);
       tap = { gain, analyser };
       taps.set(context, tap);
     }
@@ -116,6 +140,10 @@ export function installPageHooks(): void {
     },
   });
 
+  const mark = () => {
+    heardRms = 0;
+  };
+  const heard = () => heardRms;
   const samples = new Float32Array(2048);
   const level = () => {
     const context = contexts[0];
@@ -345,6 +373,8 @@ export function installPageHooks(): void {
     writes,
     contexts,
     level,
+    mark,
+    heard,
     peakWhile,
     beatInterval,
     barTrail,

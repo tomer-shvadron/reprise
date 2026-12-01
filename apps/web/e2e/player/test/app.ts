@@ -187,6 +187,23 @@ export class App {
     await expect.poll(async () => (await this.level()).rms).toBeGreaterThan(1e-3);
   }
 
+  /** Starts the window `expectHeardSince` looks at; call it before the action that makes the sound. */
+  async markHearing(): Promise<void> {
+    await this.page.evaluate(() => {
+      window.__e2e.mark();
+    });
+  }
+
+  /**
+   * Something sounded since `markHearing`, even if it has already faded. For a one-shot (a
+   * previewed note), which `expectSound` can miss between two polls.
+   */
+  async expectHeardSince(): Promise<void> {
+    await expect
+      .poll(async () => this.page.evaluate(() => window.__e2e.heard()))
+      .toBeGreaterThan(1e-3);
+  }
+
   async expectSilence(): Promise<void> {
     await expect.poll(async () => (await this.level()).peak).toBeLessThan(1e-4);
   }

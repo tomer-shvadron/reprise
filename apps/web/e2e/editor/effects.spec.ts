@@ -91,6 +91,7 @@ test('Applying an effect sounds the beat', async ({ app, page }) => {
   // The entry previews have to die away first, so what follows is the effect's own sound.
   await app.expectSilence();
   await toBar(app, 1);
+  await app.markHearing();
   await page.keyboard.press('p');
-  await app.expectSound();
+  await app.expectHeardSince();
 });
