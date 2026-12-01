@@ -807,8 +807,9 @@ track's send, and its chorus mix only where the file's chorus drives its stage. 
 `reverb` or `modulation` stage all mean the change is ignored for that track and that part.
 `trackEffectsOf` returns the spec and which parts are file-driven. A per-track scan
 (`beatSendsOf`, memoised per `Track`, so an edit rescans only the tracks it replaced) finds the
-tracks whose beats raise a part above 0, an `allTracks` change counting for every track, and
-for those the stage and the send are **built ahead**, at load, even at a starting level of 0: a
+tracks whose beats raise a part above 0 and those whose beats change it to any value (a change to 0
+included: a track at chorus 100 that a beat turns off follows it), an `allTracks` change counting for
+every track; for a raise the stage and the send are **built ahead**, at load, even at a starting level of 0: a
 chorus stage at mix 0, a reverb send held connected at 0. A mid-song change is then automation
 only (`sampler.setChannelSends`, through a `ScheduledValue`), with no graph work during playback;
 files with no such change build and schedule exactly what they did before. Changes are replayed

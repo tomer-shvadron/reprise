@@ -986,8 +986,8 @@ describe('effects chains', () => {
 
 describe('Beat.mix reverb and chorus', () => {
   // The tests reason about when a change is handed out from the configured look-ahead, not a
-  // hard-coded 0.2 s, so a longer one does not break them.
-  const LOOKAHEAD = 0.2;
+  // hard-coded 0.2 s, and hold at 0.5 s too (#542).
+  const LOOKAHEAD = 0.5;
   const BAR_SECONDS = 2;
   const barStart = (bar: number) => START + bar * BAR_SECONDS;
   const engineOptions = { engine: { lookahead: LOOKAHEAD } } as const;
@@ -1038,25 +1038,22 @@ describe('Beat.mix reverb and chorus', () => {
     return max;
   }
 
-  async function renderSong(
+  /** Plays `song` and returns the render and every `setChannelSends` call made on the sampler. */
+  async function playSpied(
     song: Score,
     seconds: number,
-    before: (engine: AudioEngine) => void = () => undefined,
+    options: { before?: (engine: AudioEngine) => void; load?: LoadOptions } = {},
   ) {
     const ctx = await setup({ seconds, ...engineOptions });
-    before(ctx.engine);
-    await ctx.engine.load(song, GM);
+    options.before?.(ctx.engine);
+    await ctx.engine.load(song, options.load ?? GM);
+    const calls = vi.spyOn(ctx.live().sampler, 'setChannelSends');
     ctx.engine.play();
     const buffer = await ctx.render();
+    const made = [...calls.mock.calls];
     ctx.engine.dispose();
-    return buffer;
+    return { buffer, calls: made };
   }
-
-  const same = (a: AudioBuffer, b: AudioBuffer) => {
-    const left = a.getChannelData(0);
-    const other = b.getChannelData(0);
-    return left.every((value, index) => value === other[index]);
-  };
 
   const CHORUS = { chorus: { value: 127 } };
 
@@ -1068,32 +1065,35 @@ describe('Beat.mix reverb and chorus', () => {
     expect(live().sampler.strip(trackOf(song))?.chain?.active).toEqual(['modulation']);
     engine.play();
     const buffer = await render();
-    expect(side(buffer, barStart(0) + 0.05, barStart(1) - LOOKAHEAD)).toBeLessThan(1e-6);
+    expect(side(buffer, barStart(0) + 0.05, barStart(1) - 0.01)).toBeLessThan(1e-6);
     expect(side(buffer, barStart(1) + 0.3, barStart(2) - 0.05)).toBeGreaterThan(1e-3);
     engine.dispose();
   });
 
-  it('ignores the change under a named preset: the render is the same with and without it', async () => {
-    const tracks = [{ preset: 'clean' }];
-    const withChange = await renderSong(mixed(tracks, { mix: CHORUS }), 4);
-    const without = await renderSong(mixed(tracks), 4);
-    expect(same(withChange, without)).toBe(true);
+  const BOTH = { chorus: { value: 127 }, reverb: { value: 127 } };
+
+  it('ignores the change under a named preset: nothing is sent to the strip', async () => {
+    const { buffer, calls } = await playSpied(mixed([{ preset: 'clean' }], { mix: BOTH }), 4);
+    expect(rms(buffer, barStart(1) + 0.3, barStart(2) - 0.05)).toBeGreaterThan(1e-4);
+    expect(calls).toEqual([]);
   });
 
-  it('ignores the change with the channel effects switched off', async () => {
-    const buffer = await renderSong(mixed([{}], { mix: CHORUS }), 4, (engine) => {
-      engine.setChannelEffects(false);
+  it('ignores the change with the channel effects switched off, for both parts', async () => {
+    const { buffer, calls } = await playSpied(mixed([{}], { mix: BOTH }), 4, {
+      before: (engine) => {
+        engine.setChannelEffects(false);
+      },
     });
     expect(rms(buffer, barStart(1) + 0.3, barStart(2) - 0.05)).toBeGreaterThan(1e-4);
     expect(side(buffer, barStart(1) + 0.3, barStart(2) - 0.05)).toBeLessThan(1e-6);
+    expect(calls).toEqual([]);
   });
 
   it('ignores the change on an HQ track', async () => {
-    const run = async (mix: BeatSpec['mix'] | undefined) => {
-      const song = mixed([{}], { mix });
-      const { engine, render } = await setup({ seconds: 4, ...engineOptions });
-      const pack = syntheticSfzPack();
-      await engine.load(song, {
+    const song = mixed([{}], { mix: BOTH });
+    const pack = syntheticSfzPack();
+    const { calls } = await playSpied(song, 4, {
+      load: {
         tier: 'hq',
         packs: [
           {
@@ -1102,13 +1102,27 @@ describe('Beat.mix reverb and chorus', () => {
             entries: { default: 'default.sfz' },
           },
         ],
-      });
-      engine.play();
-      const buffer = await render();
-      engine.dispose();
-      return buffer;
-    };
-    expect(same(await run(CHORUS), await run(undefined))).toBe(true);
+      },
+    });
+    expect(calls).toEqual([]);
+  });
+
+  it('turns a file-driven chorus off at a beat that changes it to 0', async () => {
+    const { buffer } = await playSpied(
+      mixed([{ chorus: 100 }], { mix: { chorus: { value: 0 } } }),
+      4,
+    );
+    expect(side(buffer, barStart(0) + 0.3, barStart(1) - 0.01)).toBeGreaterThan(1e-4);
+    expect(side(buffer, barStart(1) + 0.3, barStart(2) - 0.05)).toBeLessThan(1e-6);
+  });
+
+  it('turns every file-driven chorus off at an allTracks change to 0', async () => {
+    const { buffer } = await playSpied(
+      mixed([{ chorus: 100 }, { chorus: 100 }], { mix: { chorus: { value: 0, allTracks: true } } }),
+      4,
+    );
+    expect(side(buffer, barStart(0) + 0.3, barStart(1) - 0.01)).toBeGreaterThan(1e-4);
+    expect(side(buffer, barStart(1) + 0.3, barStart(2) - 0.05)).toBeLessThan(1e-6);
   });
 
   it('replays bar 1 at the baseline after a seek during a chorus ramp', async () => {
@@ -1195,7 +1209,10 @@ describe('Beat.mix reverb and chorus', () => {
     const moved = vi.spyOn(sampler, 'setChannelSends');
     engine.play();
     await render();
-    const ids = new Set(moved.mock.calls.map(([id]) => id));
+    // Only the sink's calls, made at the change's time: the run start's baseline has no `at`.
+    const ids = new Set(
+      moved.mock.calls.filter(([, , timing]) => timing?.at !== undefined).map(([id]) => id),
+    );
     expect(ids).toEqual(new Set([a, b]));
     expect(ids.has(c ?? '')).toBe(false);
     engine.dispose();
@@ -1220,7 +1237,7 @@ describe('Beat.mix reverb and chorus', () => {
     const id = trackOf(song);
     const [first, second] = song.masterBars;
     if (!first || !second) throw new Error('two bars expected');
-    const { engine, render, live } = await setup({ seconds: 8, ...engineOptions });
+    const { engine, render, live } = await setup({ seconds: 10, ...engineOptions });
     await engine.load(song, GM);
     engine.unlock();
     const { sampler } = live();
@@ -1229,6 +1246,10 @@ describe('Beat.mix reverb and chorus', () => {
     const spies = [vi.spyOn(sampler, 'setChannelSends'), vi.spyOn(strip, 'setChannelSends')];
     expect(strip.chain?.active).toEqual(['modulation']);
     expect(strip.reverbSend).toBeDefined();
+    let loops = 0;
+    engine.on('loop', () => {
+      loops += 1;
+    });
     engine.play();
     await render([
       {
@@ -1263,12 +1284,14 @@ describe('Beat.mix reverb and chorus', () => {
         },
       },
       {
-        at: 7,
+        // The first wrap is at about 3.2 + START + 4 s, its `loop` event a look-ahead before.
+        at: 9,
         run: () => {
           engine.stop();
         },
       },
     ]);
+    expect(loops).toBeGreaterThan(0);
     for (const spy of spies) expect(spy).not.toHaveBeenCalled();
     expect(strip.chain?.active).toEqual(['modulation']);
     expect(strip.reverbSend).toBeDefined();
