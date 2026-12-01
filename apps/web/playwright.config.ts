@@ -40,7 +40,7 @@ export default defineConfig({
   },
   webServer: {
     // 127.0.0.1 is a secure context, which origin-private storage needs.
-    command: `${PREBUILT ? '' : 'pnpm build && '}pnpm preview --port ${String(PORT)} --strictPort --host 127.0.0.1`,
+    command: `${PREBUILT ? '' : 'pnpm build && '}node e2e/preview-server.ts ${String(PORT)}`,
     url: BASE,
     reuseExistingServer: false,
     timeout: 120_000,

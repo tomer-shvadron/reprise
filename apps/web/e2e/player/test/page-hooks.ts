@@ -46,6 +46,16 @@ export interface E2eProbe {
   writes: { name: string; size: number }[];
   contexts: AudioContext[];
   level(): { rms: number; peak: number; state: AudioContextState | 'none' };
+  /** Every AudioContext has loaded its meter worklet, so `mark` and `heard` see all its sound. */
+  meterReady(): boolean;
+  /** Starts a window for `heard` at the audio clock's now. Take it in silence. */
+  mark(): void;
+  /**
+   * The loudest quantum RMS (128 frames) the master bus carried since the last `mark`, measured on
+   * the audio thread, so a short one-shot cannot decay between two polls and a stalled main
+   * thread cannot lose it.
+   */
+  heard(): number;
   peakWhile(field: ReadoutField, text: string): Promise<number>;
   beatInterval(changes: number): Promise<number>;
   /** Every bar the readout shows until it has jumped from `from` back to `to` `times` times. */
@@ -74,12 +84,52 @@ export function installPageHooks(): void {
   window.AudioContext = new Proxy(NativeContext, {
     construct(target, args: unknown[], newTarget: unknown) {
       const context: unknown = Reflect.construct(target, args, newTarget as never);
-      if (context instanceof NativeContext) contexts.push(context);
+      if (context instanceof NativeContext) {
+        contexts.push(context);
+        attachMeter(context);
+      }
       return context as object;
     },
   });
 
   // Each realtime context's destination is reached through a gain that also feeds an analyser.
+  // The block meter (an AudioWorklet, see `meter-module.ts`) reports each audible quantum with its
+  // audio-clock time. The reports are queued messages, so a stalled main thread loses none, and
+  // `heard` counts only those at or after the mark, which is taken on the same clock.
+  const METER_URL = '/__e2e-meter.js';
+  const meters = new Map<
+    BaseAudioContext,
+    { ready: boolean; mark: number; loudest: number; error: string | undefined }
+  >();
+  const attachMeter = (context: AudioContext) => {
+    const meter = { ready: false, mark: 0, loudest: 0, error: undefined as string | undefined };
+    meters.set(context, meter);
+    // The module comes from the page's own origin (the e2e preview serves it, see
+    // e2e/preview-server.ts): the app's script-src is 'self', which refuses a Blob URL, and
+    // Playwright's `route` does not see worklet fetches.
+    context.audioWorklet.addModule(METER_URL).then(
+      () => {
+        // Mixed down to mono as the analyser behind `level()` is, so a hard-panned sound counts.
+        const node = new AudioWorkletNode(context, 'e2e-meter', {
+          numberOfOutputs: 1,
+          channelCount: 1,
+          channelCountMode: 'explicit',
+        });
+        // Only the loudest quantum since the mark is kept: reports from before it that arrive
+        // late are skipped by their audio-clock time, and nothing grows during playback.
+        node.port.onmessage = ({ data: [time, rms] }: MessageEvent<[number, number]>) => {
+          if (time >= meter.mark) meter.loudest = Math.max(meter.loudest, rms);
+        };
+        Reflect.apply(connect, tapOf(context).gain, [node]);
+        // A worklet is only pulled when it reaches the destination; it outputs silence.
+        Reflect.apply(connect, node, [context.destination]);
+        meter.ready = true;
+      },
+      (error: unknown) => {
+        meter.error = `the level meter's worklet did not load (is /__e2e-meter.js served by e2e/preview-server.ts?): ${String(error)}`;
+      },
+    );
+  };
   const taps = new WeakMap<BaseAudioContext, { gain: GainNode; analyser: AnalyserNode }>();
   const connect = Reflect.get(AudioNode.prototype, 'connect');
   const disconnect = Reflect.get(AudioNode.prototype, 'disconnect');
@@ -116,6 +166,19 @@ export function installPageHooks(): void {
     },
   });
 
+  const meterReady = () => {
+    for (const meter of meters.values()) {
+      if (meter.error !== undefined) throw new Error(meter.error);
+    }
+    return contexts.length > 0 && [...meters.values()].every((m) => m.ready);
+  };
+  const mark = () => {
+    for (const [context, meter] of meters) {
+      meter.mark = context.currentTime;
+      meter.loudest = 0;
+    }
+  };
+  const heard = () => Math.max(0, ...[...meters.values()].map((meter) => meter.loudest));
   const samples = new Float32Array(2048);
   const level = () => {
     const context = contexts[0];
@@ -345,6 +408,9 @@ export function installPageHooks(): void {
     writes,
     contexts,
     level,
+    meterReady,
+    mark,
+    heard,
     peakWhile,
     beatInterval,
     barTrail,

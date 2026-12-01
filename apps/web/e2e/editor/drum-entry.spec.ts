@@ -28,9 +28,11 @@ test('Drums are entered by lane and by GM number, one undo step per hit', async 
   // 3 then 6 is the bass drum; the lane follows to it, so 0 repeats it.
   await page.keyboard.press('3');
   await expect(status).toContainText('Drum 3…');
+  await app.expectSilence();
+  await app.markHearing();
   await page.keyboard.press('6');
   await expect(status).toContainText('Bass Drum 1 (36)');
-  await app.expectSound();
+  await app.expectHeardSince();
   await page.keyboard.press('ArrowRight');
   await page.keyboard.press('0');
   await page.keyboard.press('ArrowRight');
