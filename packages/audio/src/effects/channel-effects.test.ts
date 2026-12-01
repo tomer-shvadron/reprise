@@ -88,6 +88,7 @@ describe("a beat's reverb and chorus changes on a prebuilt strip", () => {
     notes: readonly (readonly [number, number])[],
     schedule: (sampler: Sampler) => void = () => undefined,
     seconds = 2,
+    actions: (sampler: Sampler) => readonly { at: number; run: () => void }[] = () => [],
   ) {
     const context = offline(seconds);
     const manual = new ManualDefer();
@@ -98,7 +99,7 @@ describe("a beat's reverb and chorus changes on a prebuilt strip", () => {
       sampler.noteOn('a', { key: 69, velocity: 60, when })?.release(release);
     }
     schedule(sampler);
-    const buffer = await render(context, manual);
+    const buffer = await render(context, manual, actions(sampler));
     sampler.dispose();
     return [buffer.getChannelData(0), buffer.getChannelData(1)] as const;
   }
@@ -145,18 +146,69 @@ describe("a beat's reverb and chorus changes on a prebuilt strip", () => {
     expect(side(cutLeft, cutRight, 1.0, 1.9)).toBeGreaterThan(0);
   });
 
-  it('drops a change scheduled after a cut', async () => {
-    const [left, right] = await run(CHORUS_AT_ZERO, [[0.05, 1.9]], (sampler) => {
+  it('drops a change scheduled after a cut, for the chorus and the reverb', async () => {
+    // `cancelAfter` on the strip, not `allNotesOff`, which would also stop the notes.
+    const cut = (sampler: Sampler) => {
       sampler.setChannelSends('a', { chorus: 127, reverb: 127 }, { at: 0.6 });
-      sampler.allNotesOff(0.4);
-    });
+      sampler.strip('a')?.cancelAfter(0.4);
+    };
+    const [left, right] = await run(CHORUS_AT_ZERO, [[0.05, 1.9]], cut);
+    expect(rms(left, 0.2, 1.9)).toBeGreaterThan(1e-3);
     expect(side(left, right, 0.1, 1.9)).toBe(0);
+    const [tail] = await run(
+      SEND_AT_ZERO,
+      [
+        [0.05, 0.2],
+        [0.7, 0.8],
+      ],
+      cut,
+    );
+    expect(rms(tail, 1.0, 1.9)).toBe(0);
   });
 
-  it('renders a send held at 0 exactly as no send, and a chorus at 0 with no side signal', async () => {
+  it('holds the values of a spec chosen after a change was scheduled', async () => {
+    // A preset chosen mid-song while a beat's change is already handed out: the later spec wins.
+    const chosen: EffectSpec = {
+      modulation: { ...CHANNEL_CHORUS, mix: 0.1 },
+      reverb: { send: 0.1 },
+    };
+    const early = (sampler: Sampler) => {
+      sampler.setChannelSends('a', { chorus: 127, reverb: 127 }, { at: 0.6 });
+    };
+    const switchAt = (sampler: Sampler) => [
+      {
+        at: 0.3,
+        run: () => {
+          sampler.setEffects('a', chosen);
+        },
+      },
+    ];
+    const notes = [[0.05, 1.9]] as const;
+    const [left, right] = await run(CHORUS_AT_ZERO, notes, early, 2, switchAt);
+    const [steadyLeft, steadyRight] = await run(chosen, notes);
+    const switched = side(left, right, 1.0, 1.9);
+    expect(switched).toBeGreaterThan(1e-4);
+    // Not the file's 127 (a mix of 0.4): the chosen 0.1 holds, as if nothing had been scheduled.
+    expect(switched / side(steadyLeft, steadyRight, 1.0, 1.9)).toBeGreaterThan(0.9);
+    expect(switched / side(steadyLeft, steadyRight, 1.0, 1.9)).toBeLessThan(1.1);
+
+    const tailOf = (data: Float32Array) => rms(data, 1.0, 1.9);
+    const brief = [[0.7, 0.8]] as const;
+    const [moved] = await run(SEND_AT_ZERO, brief, early, 2, switchAt);
+    const [steady] = await run(chosen, brief);
+    expect(tailOf(moved) / tailOf(steady)).toBeGreaterThan(0.9);
+    expect(tailOf(moved) / tailOf(steady)).toBeLessThan(1.1);
+  });
+
+  it('renders a send held at 0 exactly as no send', async () => {
     const [bare] = await run(undefined, [[0.05, 0.2]]);
     const [held] = await run(SEND_AT_ZERO, [[0.05, 0.2]]);
     expect(Array.from(held)).toEqual(Array.from(bare));
+  });
+
+  it('has no side signal from a chorus stage held at 0', async () => {
+    const [left, right] = await run(CHORUS_AT_ZERO, [[0.05, 1.9]]);
+    expect(side(left, right, 0.1, 1.9)).toBe(0);
   });
 
   it('ignores a send or chorus change on a strip with neither built', async () => {
