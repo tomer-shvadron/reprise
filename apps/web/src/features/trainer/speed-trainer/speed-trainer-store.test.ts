@@ -4,7 +4,7 @@ import { act } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
 import { mirrorAudio } from '@/test/mirror-audio';
-import { fourBars } from '@/test/position';
+import { fourBars, positionEventAt } from '@/test/position';
 import { createTestServices } from '@/test/services';
 
 import { createSpeedTrainer, referenceBpmFor } from './speed-trainer-store';
@@ -200,6 +200,63 @@ describe('the speed trainer store', () => {
     down.loop();
     expect(down.tempo().value).toBe(100);
     expect(down.trainer.getState().stepIndex).toBe(0);
+  });
+
+  describe('a "Missed pass" press while the wrap is not yet heard', () => {
+    // The loop event fires up to the lookahead (0.5 s) before the wrap, on the audio clock; the
+    // position events come from the same clock and drop to the loop's start when it is heard.
+    const heard = (
+      services: Awaited<ReturnType<typeof setup>>['services'],
+      opened: Score,
+      tick: number,
+    ) => {
+      services.playback.setState({ position: positionEventAt(opened, tick) });
+    };
+
+    it('marks the pass that is ending, and the tempo does not step up', async () => {
+      const { services, trainer, loop, tempo, opened } = await setup();
+      trainer.getState().setConfig({ ...ramp, repsPerStep: 1 });
+      trainer.getState().start();
+      heard(services, opened, 3000);
+      loop();
+      expect(tempo().value).toBe(110);
+      heard(services, opened, 3500); // still in the ending pass, 0.3 s before the wrap
+      trainer.getState().markMissed();
+      expect(tempo().value).toBe(100);
+      expect(trainer.getState().stepIndex).toBe(0);
+      expect(trainer.getState().missed).toBe(false);
+      heard(services, opened, 0); // the wrap is heard: the next pass is a new one
+      loop();
+      expect(tempo().value).toBe(110);
+    });
+
+    it('marks the new pass when it comes after the wrap is heard', async () => {
+      const { services, trainer, loop, tempo, opened } = await setup();
+      trainer.getState().setConfig({ ...ramp, repsPerStep: 1 });
+      trainer.getState().start();
+      heard(services, opened, 3000);
+      loop();
+      heard(services, opened, 0);
+      trainer.getState().markMissed();
+      expect(trainer.getState().missed).toBe(true);
+      expect(tempo().value).toBe(110);
+      loop();
+      expect(tempo().value).toBe(110);
+      expect(trainer.getState().reps).toBe(0);
+    });
+
+    it('records the step and ends the run only when the wrap is heard', async () => {
+      const { services, trainer, loop, opened } = await setup();
+      trainer
+        .getState()
+        .setConfig({ unit: 'percent', start: 100, step: 10, target: 100, repsPerStep: 1 });
+      trainer.getState().start();
+      heard(services, opened, 3000);
+      loop();
+      expect(trainer.getState().status).toBe('running');
+      heard(services, opened, 0);
+      expect(trainer.getState().status).toBe('done');
+    });
   });
 
   it('holds when the user changes the tempo, not for its own steps', async () => {

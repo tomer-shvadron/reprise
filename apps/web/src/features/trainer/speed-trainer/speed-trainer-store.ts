@@ -12,8 +12,10 @@ import {
   percentPlan,
   REPS,
   startRun,
+  type PassResult,
   type RampConfig,
   type RampPlan,
+  type RampRun,
 } from './ramp';
 
 export type SpeedTrainerStatus = 'idle' | 'running' | 'held' | 'done';
@@ -90,6 +92,13 @@ export function createSpeedTrainer(services: SpeedTrainerServices) {
   // The document a run belongs to.
   let documentId = document.getState().id;
   let stopListening: (() => void) | undefined;
+  // The pass the last loop event judged, until its wrap is heard: the event fires up to the
+  // lookahead (0.5 s) before that, and a "Missed pass" press in between belongs to the pass that is
+  // still sounding. Its record and the `done` state wait with it; the tempo cannot (see onPlayback).
+  let pending: { before: RampRun; result: PassResult } | undefined;
+  // The last audible position's seconds: the position is read from the audio clock, so a drop is
+  // the wrap being heard (or a seek, which settles the pass as well).
+  let lastSeconds: number | undefined;
 
   const store = create<SpeedTrainerState>()((set, get) => {
     // Notifications raised inside `run` are the trainer's own, whatever they carry.
@@ -110,7 +119,22 @@ export function createSpeedTrainer(services: SpeedTrainerServices) {
 
     // Back to idle, dropping the listeners. A finished run keeps them until a loop or document
     // change, so the panel never shows a stale run.
+    const settle = () => {
+      const settled = pending;
+      pending = undefined;
+      if (!settled) return;
+      const { range } = get();
+      if (settled.result.completed !== undefined && range) {
+        practice.getState().recordStep(range, settled.result.completed);
+      }
+      if (settled.result.done) {
+        set({ status: 'done' });
+        announce('Speed trainer: target reached');
+      }
+    };
+
     const end = (message?: string) => {
+      settle();
       stopListening?.();
       stopListening = undefined;
       set({ status: 'idle', stepIndex: 0, reps: 0, missed: false });
@@ -132,6 +156,9 @@ export function createSpeedTrainer(services: SpeedTrainerServices) {
         end('Loop changed: speed trainer reset');
         return;
       }
+      const seconds = state.position?.seconds;
+      if (seconds !== undefined && lastSeconds !== undefined && seconds < lastSeconds) settle();
+      lastSeconds = seconds;
       const loop = state.lastLoop;
       const fresh = loop !== undefined && loop !== handled;
       if (fresh) handled = loop;
@@ -147,21 +174,17 @@ export function createSpeedTrainer(services: SpeedTrainerServices) {
       }
       if (!fresh || status !== 'running') return;
 
-      const result = onPass(
-        { stepIndex: get().stepIndex, reps: get().reps, missed: get().missed },
-        plan,
-        config,
-      );
-      if (result.completed !== undefined) practice.getState().recordStep(range, result.completed);
+      settle();
+      const before = { stepIndex: get().stepIndex, reps: get().reps, missed: get().missed };
+      const result = onPass(before, plan, config);
       set(result.run);
       if (result.setPercent !== undefined) {
         setTempo(result.setPercent);
         say(result.setPercent);
       }
-      if (result.done) {
-        set({ status: 'done' });
-        announce('Speed trainer: target reached');
-      }
+      // With no audible position there is no wrap to wait for.
+      pending = { before, result };
+      if (state.position === undefined) settle();
     };
 
     const listen = () => {
@@ -210,6 +233,8 @@ export function createSpeedTrainer(services: SpeedTrainerServices) {
         // The trainer runs in percent, so starting it leaves fixed tempo.
         const wasFixed = playback.getState().settings.tempo.mode === 'bpm';
         handled = playback.getState().lastLoop;
+        pending = undefined;
+        lastSeconds = undefined;
         documentId = document.getState().id;
         set({ status: 'running', range, referenceBpm, plan, ...startRun() });
         practice.getState().noteLoop(range);
@@ -250,8 +275,27 @@ export function createSpeedTrainer(services: SpeedTrainerServices) {
       },
 
       markMissed() {
-        if (get().status !== 'running') return;
-        set({ missed: true });
+        const { status, plan, config } = get();
+        if (status !== 'running') return;
+        const judged = pending;
+        if (!judged || !plan) {
+          set({ missed: true });
+          announce('Pass marked missed');
+          return;
+        }
+        // The pass that ended at the last loop event is still sounding: judge it again as missed.
+        pending = undefined;
+        const redo = onPass({ ...judged.before, missed: true }, plan, config);
+        set(redo.run);
+        const target =
+          redo.setPercent ??
+          (judged.result.setPercent === undefined
+            ? undefined
+            : plan.percents[judged.before.stepIndex]);
+        if (target !== undefined) {
+          setTempo(target);
+          say(target);
+        }
         announce('Pass marked missed');
       },
 
