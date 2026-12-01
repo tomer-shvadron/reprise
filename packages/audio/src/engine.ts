@@ -223,7 +223,7 @@ export interface AudioEngineOptions {
   scheduler?: Ticker;
   /** Drives position events; defaults to animation frames. */
   frames?: Ticker;
-  /** Seconds of audio scheduled ahead of `currentTime`; 0.2 by default. */
+  /** Seconds of audio scheduled ahead of `currentTime`; `SCHEDULER_LOOKAHEAD` (0.5) by default. */
   lookahead?: number;
   /** Seconds between `play` or `seek` and the first sound; 0.03 by default. */
   startLatency?: number;

@@ -10,7 +10,7 @@ const settings = (partial: Partial<ClickSettings> = {}): ClickSettings => ({
   ...partial,
 });
 
-function setup() {
+function setup(options: { lookahead?: number } = { lookahead: 0.2 }) {
   const clock = { currentTime: 0 };
   const sink = new RecordingSink(clock);
   const scheduler = manualTicker();
@@ -18,7 +18,7 @@ function setup() {
     context: clock,
     sink,
     scheduler: scheduler.ticker,
-    lookahead: 0.2,
+    ...options,
     startLatency: 0.1,
   });
   /** Runs the clock to `to` in 25 ms ticks, as the worker's interval does. */
@@ -218,5 +218,19 @@ describe('the standalone click', () => {
     expect(() => {
       click.update({ ...settings(), subdivision: 5 as 1 });
     }).toThrow(RangeError);
+  });
+
+  it('loses no click to a 400 ms stall under the default look-ahead (#542)', () => {
+    const { clock, sink, click, run, scheduler } = setup({});
+    click.start(settings({ bpm: 120 }));
+    run(1.3);
+    // The timer's messages queue behind a long task: the clock moves, no tick runs.
+    clock.currentTime = 1.7;
+    scheduler.fire();
+    run(3);
+    const whens = sink.clicks.map((entry) => entry.when);
+    for (let beat = 0; 0.1 + beat * 0.5 <= 3; beat++) {
+      expect(whens.some((when) => Math.abs(when - (0.1 + beat * 0.5)) < 1e-6)).toBe(true);
+    }
   });
 });

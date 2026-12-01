@@ -12,20 +12,30 @@ memory manager.
 ```
 main thread                                     audio thread (native Web Audio)
 -----------                                     -------------------------------
-25 ms worker timer -> advance(run, now, now + 0.2) --> InstrumentSink.noteOn, mix -> sampler voices, strips -+
+25 ms worker timer -> advance(run, now, now + 0.5) --> InstrumentSink.noteOn, mix -> sampler voices, strips -+
                                                   \--> MetronomeSink.click  -> click gain ----------------+-> master bus -> destination
 animation frame -> currentTime -> position event
 ```
 
 - **The main thread only schedules; Web Audio mixes.** Every 25 ms the engine calls
-  `advance(timeline, run, { now, horizon: now + 0.2 })`, which hands out every note and click due
-  in the next 200 ms with an absolute `AudioContext` time. Sinks turn them into native nodes
+  `advance(timeline, run, { now, horizon: now + 0.5 })`, which hands out every note and click due
+  in the next 500 ms (`SCHEDULER_LOOKAHEAD`) with an absolute `AudioContext` time. Sinks turn them into native nodes
   started at that time, so a late timer never makes a note late, only the next window shorter.
   The timer itself runs in a dedicated worker (`workerTicker`): browsers slow a hidden page's
   main-thread timers to once a second as soon as it stops being audible (a long rest is enough),
-  and at that cadence a 200 ms lookahead plays 200 ms of every second. Worker timers are not
+  and at that cadence a 500 ms lookahead plays 500 ms of every second. Worker timers are not
   throttled; where workers are unavailable, or a CSP forbids a blob worker, it falls back to
   `setInterval`.
+- **A stall shorter than about 525 ms loses nothing.** The window is 500 ms and a note up to 50 ms
+  late is moved to `now` (`lateTolerance`). A longer main-thread stall drops what fell more than
+  50 ms behind and keeps time: the song resumes on its grid, it does not slip (#542). The price of
+  the window is control latency; what waits for notes already handed out (up to 0.525 s), and what
+  does not:
+
+  | Waits for the window                                                                                                                | Takes effect at once                                                                                                                                                         |
+  | ----------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | Tempo (`retime` from the cursor); loop on, off or range; metronome on; the standalone click's BPM; the speed trainer's `loop` event | Play, pause, stop, seek; mute, solo, volume and pan; metronome off; master volume; an edit or sound change (a cut and restart); `Beat.mix` changes (scheduled at their beat) |
+
 - **The core is pure.** `advance`, `startRun`, `retime` and `withLoop` (`src/scheduler.ts`) take
   and return plain data and never touch Web Audio or a timer, so moving the scheduler into a
   worker or an AudioWorklet (ADR-0004's documented mitigation) changes only `transport.ts`.
@@ -90,7 +100,7 @@ interface MixEvent {
 }
 ```
 
-- `noteOn` arrives up to 200 ms before `when`, once per sounding note, in tick order within a
+- `noteOn` arrives up to 500 ms before `when`, once per sounding note, in tick order within a
   window. The sink schedules both the start and the release; there is no per-note off. A beat
   with grace notes played **before** it is handed out early by their length as well (capped at a
   quarter note), because a 16th grace is 250 ms at 60 BPM and 500 ms with the speed trainer at
@@ -146,7 +156,7 @@ interface MixEvent {
   where the loop or the song ends first. `masterBarIndex` and `passIndex` locate the beat in the
   score the way `PlaybackPosition` does.
 - `allNotesOff(when)` must cancel every note sounding at `when` **and every note already
-  scheduled to start after it**: the scheduler has handed out up to 200 ms of the future. Stop
+  scheduled to start after it**: the scheduler has handed out up to 500 ms of the future. Stop
   the source nodes rather than only muting them, or every cancelled note keeps a node running
   until its original stop time; `stop(when)` on a node whose start time is later makes it
   produce nothing and end at once, and a second `stop` replaces the first. It must also drop
@@ -350,10 +360,10 @@ assignments by track); it is not part of the contract.
   delay off the first onset and subtracts it.
 - A loop wraps on the exact tick: the first note of the next pass is one beat after the last
   note of the previous, with no gap or overlap.
-- A tempo change takes effect at the scheduling cursor, at most 200 ms after the call: events
+- A tempo change takes effect at the scheduling cursor, at most 500 ms (plus one tick) after the call: events
   already handed out keep their time, and the gap straddling the cursor is part old tempo and
   part new.
-- The `loop` event fires when the scheduler wraps, up to 200 ms before the wrap is heard
+- The `loop` event fires when the scheduler wraps, up to 500 ms before the wrap is heard
   (`when` says when). `advance` returns right after a wrap and the engine emits the event before
   scheduling the next pass, so a speed trainer that calls `setTempo` from the handler gets the
   new tempo from the first note of the pass.
@@ -1595,7 +1605,7 @@ is the engine-free core; the engine gives it a `ClickSynth` on the master bus.
   `accents` (a boolean per beat of the bar; `[true]` stresses the downbeat, `[]` none),
   `subdivision` (1 quarters, 2 eighths, 3 triplets, 4 sixteenths) and `volume` (0 to 1).
   `DEFAULT_CLICK_SETTINGS` is 100 bpm in 4 with the downbeat stressed.
-- Same lookahead clock as the transport (a 200 ms window, a 25 ms worker tick, 30 ms start
+- Same lookahead clock as the transport (a 500 ms window, a 25 ms worker tick, 30 ms start
   latency), so clicks are on the audio clock, not on a timer. The first click is beat 1 of the bar (accented if `accents[0]`).
 - `bpm` changes re-time the next click from the last one sent, at the new gap (no waiting out
   a slow old beat); `beatsPerBar`, `accents` and `subdivision` from the next beat (a new

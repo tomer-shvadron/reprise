@@ -1,3 +1,4 @@
+import { SCHEDULER_LOOKAHEAD } from '@reprise/audio';
 import { debugAudioEngine } from '@reprise/audio/testing';
 import { write } from '@reprise/formats';
 import { note, score } from '@reprise/model/testing';
@@ -15,7 +16,7 @@ import { createSpeedTrainer } from './speed-trainer-store';
 const SAMPLE_RATE = 44_100;
 const START = 0.1;
 /** The scheduler's lookahead and one driver step (1024 frames), which bound how early the event is. */
-const LOOKAHEAD = 0.2;
+const LOOKAHEAD = SCHEDULER_LOOKAHEAD;
 const STEP = 1024 / SAMPLE_RATE;
 
 const synthetic = fetchSyntheticSf2();
@@ -138,7 +139,10 @@ describe('the speed trainer on the real engine', () => {
   it('would miss the boundary if the step ran after the notification, from a microtask', async () => {
     const { after } = await render('microtask');
 
-    // The next pass was already scheduled at the old tempo, so its start is not at 200 percent.
-    expect(gaps(after).some((gap) => Math.abs(gap - 0.25) > 0.002)).toBe(true);
+    // The next pass was already scheduled at the old tempo, so its start is not at 200 percent. The
+    // miss is the part of one gap the cursor had already passed, between 0 and one scheduler tick
+    // by the timer's phase (1.1 ms with a 0.5 s window here), so the bound is the one the first test
+    // holds the trainer to, not a looser one.
+    expect(gaps(after).some((gap) => Math.abs(gap - 0.25) > 0.0005)).toBe(true);
   });
 });

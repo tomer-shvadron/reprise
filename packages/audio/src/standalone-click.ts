@@ -1,5 +1,5 @@
 import type { MetronomeSink } from './sink';
-import { workerTicker } from './ticker';
+import { SCHEDULER_LOOKAHEAD, workerTicker } from './ticker';
 import type { Ticker } from './ticker';
 
 /**
@@ -60,7 +60,7 @@ export interface StandaloneClickOptions {
   sink: MetronomeSink;
   /** Drives the lookahead; a 25 ms interval in a worker by default. */
   scheduler?: Ticker;
-  /** Seconds scheduled ahead of `currentTime`; 0.2 by default, as the transport's. */
+  /** Seconds scheduled ahead of `currentTime`; `SCHEDULER_LOOKAHEAD` (0.5) by default, as the transport's. */
   lookahead?: number;
   /** Seconds between `start` and the first click; 0.03 by default. */
   startLatency?: number;
@@ -89,7 +89,7 @@ export interface StandaloneClick {
 export function createStandaloneClick(options: StandaloneClickOptions): StandaloneClick {
   const { context, sink } = options;
   const ticker = options.scheduler ?? workerTicker(25);
-  const lookahead = options.lookahead ?? 0.2;
+  const lookahead = options.lookahead ?? SCHEDULER_LOOKAHEAD;
   const startLatency = options.startLatency ?? 0.03;
 
   let settings = DEFAULT_CLICK_SETTINGS;

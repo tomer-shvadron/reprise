@@ -630,7 +630,9 @@ The scheduler drives an `InstrumentSink` (`noteOn(NoteEvent)`, optional `mix(Mix
 
 Changed by #234 (2026-11-16): `AudioEngine` gains `setGmTierBypass(on)` (default on) and `setStageBypass(trackId, stage, bypassed)`, and `@reprise/audio` exports the pure `resolveEffects`, `presetFamilyOf`, `EFFECT_PRESETS` and `EFFECT_PRESET_IDS`, and the types `EffectPresetId`, `EffectStage`, `EffectFamily`, `ResolvedEffects` and `ResolveContext`. `Track.sound.preset` is an effects-preset id, opaque to the model, valid without `packId`; an unknown id means automatic. A `sound` change that touches only `preset` is timeline-neutral (ADR-0024). The web app's `AudioService` passes `setGmTierBypass` through and keeps it in `settings.gmTierBypass`, persisted with the transport preferences.
 
-Internals: a lookahead scheduler on the main thread (schedule ~200 ms ahead on a 25 ms timer), a voice pool with per-voice gain and detune automation, region maps produced by the SF2 and SFZ loaders, an LRU cache of decoded buffers under the memory budget, per-track channel strips with an effects chain, a master bus.
+Internals: a lookahead scheduler on the main thread (schedule ~500 ms ahead on a 25 ms timer), a voice pool with per-voice gain and detune automation, region maps produced by the SF2 and SFZ loaders, an LRU cache of decoded buffers under the memory budget, per-track channel strips with an effects chain, a master bus.
+
+Changed by #542 (2026-12-01), audio, lead-approved: the scheduler's look-ahead goes from 0.2 s to 0.5 s, so playback survives a main-thread stall of about 525 ms without losing a note (the 50 ms late tolerance and the dropping of what falls further behind stay). The documented default of the `lookahead` option of `createTransport`, `createAudioEngine` and `createStandaloneClick` is now 0.5, and `@reprise/audio` exports `SCHEDULER_LOOKAHEAD` (0.5, additive). No type changes. A tempo change, a loop change, turning the metronome on and the standalone click's BPM are heard up to about 0.525 s after the control moves (0.225 s before); see the audio README.
 
 ### Platform (`apps/web/src/platform`)
 
