@@ -3,7 +3,7 @@ import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { CI_FACTOR, type ResolvedBudget } from './budgets.ts';
+import { CI_FACTOR, loadBudgets, type ResolvedBudget } from './budgets.ts';
 import {
   MIN_DELTA_SHARE,
   MIN_PAIRED_ROUNDS,
@@ -183,12 +183,37 @@ describe('per-row floors', () => {
 });
 
 describe('the per-row floors', () => {
-  it('lowers the continuous rhythm row to 0.5 ms on CI and leaves every other row on the share', () => {
-    const metric = 'Re-layout after a rhythm edit, continuous';
-    expect(Object.keys(FLOOR_SHARES)).toEqual([metric]);
-    expect(floorShare(metric) * 16 * CI_FACTOR).toBeCloseTo(0.5);
+  const { budgets } = loadBudgets(ROADMAP, {});
+  const budgetOf = (metric: string): number => {
+    const found = budgets.find((budget) => budget.metric === metric);
+    expect(
+      found,
+      `FLOOR_SHARES names "${metric}", which is not a roadmap budget row`,
+    ).toBeDefined();
+    return found?.value ?? 0;
+  };
+  // The floor in ms on CI for a time row, read against the budget the table holds now.
+  const ciMs = (metric: string): number => floorShare(metric) * budgetOf(metric) * CI_FACTOR;
+
+  it('keeps the tightened rows at the floor they had and raises two after false failures', () => {
+    expect(Object.keys(FLOOR_SHARES)).toHaveLength(6);
+    expect(ciMs('Re-layout after a rhythm edit, continuous')).toBeCloseTo(0.5);
+    expect(ciMs('Re-layout after a segment-break-moving edit, continuous')).toBeCloseTo(2.72);
+    expect(ciMs('Song insights note table, long score, cold')).toBeCloseTo(2.72);
+    // The heap is in MB and never scaled.
+    const heap = 'Renderer heap after opening the long score';
+    expect(floorShare(heap) * budgetOf(heap)).toBeCloseTo(20);
+    expect(ciMs('Rhythm key over a two-bar range (apply + re-layout), continuous')).toBeCloseTo(
+      4.5,
+    );
+    expect(ciMs('Note entry keystroke (apply + re-layout), continuous')).toBeCloseTo(3.0);
+  });
+
+  it('leaves every other row on the share, hit test included', () => {
+    expect(floorShare('Hit test, 1 000 points, long score')).toBe(MIN_DELTA_SHARE);
     expect(floorShare('Re-layout after a single-note edit')).toBe(MIN_DELTA_SHARE);
     expect(floorShare('Full layout, cold')).toBe(MIN_DELTA_SHARE);
+    expect(floorShare('Song insights analysis, long score')).toBe(MIN_DELTA_SHARE);
   });
 });
 

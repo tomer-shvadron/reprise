@@ -61,6 +61,10 @@ Open on GitHub on 2026-12-02, other than the release's own issues.
 
 - [#546](https://github.com/tomer-shvadron/reprise/issues/546) A whole-score relayout blocks the main thread at a view change or an edit on long scores.
 
+**Budgets**
+
+- [#568](https://github.com/tomer-shvadron/reprise/issues/568) Re-derive the CI factor, whose 15% margin is gone.
+
 ## Limits v1 ships with
 
 The notable ones, known, documented and left on purpose; each is a candidate for a fix. The audio README documents more, in its "Known limits" and "Known gaps" sections and the contracts it describes.

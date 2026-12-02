@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { status, type Outcome } from './budget-reporter.ts';
+import { row, status, type Outcome } from './budget-reporter.ts';
 import type { ResolvedBudget } from './budgets.ts';
 
 const bench: ResolvedBudget = {
@@ -45,5 +45,13 @@ describe('status', () => {
     expect(status(bench, ran(200, 'passed'))).toBe('pass');
     expect(status(bench, ran(200, 'passed', true, true))).toBe('pass (retried)');
     expect(status(bench, ran(300, 'failed', true, true))).toBe('fail');
+  });
+});
+
+describe('row', () => {
+  it('prints a threshold that is not exact in floating point as the table reads it', () => {
+    const note: ResolvedBudget = { ...bench, value: 9, factor: 3.4, threshold: 9 * 3.4 };
+    expect(note.threshold).not.toBe(30.6);
+    expect(row(note, ran(7.5, 'passed'))[2]).toBe('30.6 ms');
   });
 });
