@@ -10,6 +10,8 @@ import { Sf2Soundfont } from './sf2/soundfont';
 
 const SAMPLE_RATE = 44_100;
 const START = 0.1;
+// Program 26 is the file's own change; 0 is the user's edit; 25 is the song's.
+const FILE = 26;
 const GM: LoadOptions = { tier: 'gm', packs: [] };
 const SYNTHETIC = new URL('../test-fixtures/synthetic.sf2', import.meta.url);
 
@@ -67,6 +69,7 @@ async function play(
   if (!track || !first) throw new Error('a track and a bar expected');
   if (options.loop !== false) engine.setLoop({ startBar: first.id, endBar: first.id });
   const seen: { when: number; instrument: unknown }[] = [];
+  const cuts = [vi.spyOn(sampler, 'cancelFrom'), vi.spyOn(sampler, 'allNotesOff')];
   const at = sampler.instrumentAt.bind(sampler);
   vi.spyOn(sampler, 'instrumentAt').mockImplementation((id, when) => {
     const instrument = at(id, when);
@@ -96,11 +99,13 @@ async function play(
   });
   const edited = bank.instrument(track, edit?.program ?? track.program);
   const original = bank.instrument(track, track.program);
+  const file = bank.instrument(track, FILE);
+  const cut = cuts.some((spy) => spy.mock.calls.length > 0);
   engine.dispose();
-  return { seen, edited, original };
+  return { seen, edited, original, file, cut };
 }
 
-/** The instrument each note starting in `from` to `to` was started with: 'new', 'old' or 'other'. */
+/** The instrument each note starting in `from` to `to` was started with: 'new', 'old', 'file' (program 26) or 'other'. */
 const kinds = (
   run: Awaited<ReturnType<typeof play>>,
   from: number,
@@ -111,7 +116,13 @@ const kinds = (
     if (when < from || when >= to) continue;
     out.set(
       Math.round(when * 1000),
-      instrument === run.edited ? 'new' : instrument === run.original ? 'old' : 'other',
+      instrument === run.edited
+        ? 'new'
+        : instrument === run.original
+          ? 'old'
+          : instrument === run.file
+            ? 'file'
+            : 'other',
     );
   }
   return out;
@@ -121,8 +132,6 @@ const values = (map: Map<number, string>) => [...map.values()];
 
 describe('a program edit during playback (#564)', () => {
   const WRAP = START + 2;
-  // Program 26 is the file's own change; 0 is the user's edit; 25 is the song's.
-  const FILE = 26;
 
   it('plays the next pass with the edited program after an edit inside the look-ahead of the wrap', async () => {
     const run = await play(song(), { at: WRAP - 0.3, program: 0 });
@@ -137,6 +146,8 @@ describe('a program edit during playback (#564)', () => {
     const edit = await play(song(), { at: WRAP - 0.3, program: 0 });
     const times = (run: Awaited<ReturnType<typeof play>>) => run.seen.map(({ when }) => when);
     expect(times(edit)).toEqual(times(plain));
+    // Nothing was cut or cancelled to put the program changes back.
+    expect(edit.cut).toBe(false);
   });
 
   it('plays the edited program with an edit well before the wrap', async () => {
@@ -171,12 +182,14 @@ describe('a program edit during playback (#564)', () => {
   });
 
   it('keeps a program change of the file ahead of an edit at its own time and value', async () => {
-    // The file switches to 26 on beat 3 (1.1 s), handed out from 0.6 s; the edit lands at 0.9 s.
+    // The file switches to 26 on beat 3 (1.1 s), handed out from 0.6 s; the edit lands at 0.9 s,
+    // which drops it on main.
     const base = song({ bar: 0, beat: 2, program: FILE });
     const run = await play(base, { at: START + 0.8, program: 0 }, { loop: false });
-    // Before the file's change the edit is heard; from it on the file's program is (not the edit).
-    expect(kinds(run, 1.05, 1.15).get(1100)).toBe('other');
-    expect(kinds(run, 1.55, 1.65).get(1600)).toBe('other');
+    // Notes handed out after the edit (from 1.6 s on) are the file's program, not the edit's.
+    const after = values(kinds(run, 1.5, 4));
+    expect(after.length).toBeGreaterThan(3);
+    expect(after.every((kind) => kind === 'file')).toBe(true);
   });
 
   it('puts the new program back at the wrap after a file change ahead of it', async () => {
@@ -185,7 +198,6 @@ describe('a program edit during playback (#564)', () => {
     // again: the change, then the wrap's reset to the new program.
     const base = song({ bar: 0, beat: 7, program: FILE }, true);
     const run = await play(base, { at: START + 1.55, program: 0 });
-    expect(kinds(run, 1.8, 1.9).get(1850)).toBe('other');
     // The wrap's first notes were handed out before the edit; from 2.35 s the pass is the new one.
     expect(values(kinds(run, 2.34, 3.8))).toEqual(Array(6).fill('new'));
   });

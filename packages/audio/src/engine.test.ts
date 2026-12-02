@@ -1458,6 +1458,16 @@ describe('Beat.mix reverb and chorus', () => {
           engine.setMetronome(true, 0.5);
         },
       },
+      // A program edit re-issues the program changes ahead and nothing else.
+      {
+        at: 2.8,
+        run: () => {
+          void engine.load(
+            applyCommand(song, setTrackProperties({ trackId: id }, { program: 0 })).score,
+            GM,
+          );
+        },
+      },
       {
         at: 3,
         run: () => {
