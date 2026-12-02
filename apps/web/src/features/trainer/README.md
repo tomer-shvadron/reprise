@@ -68,9 +68,12 @@ shared field is a `type:contract` issue for the lead.
   "Missed pass" in the 0.525 s between the event and the audible wrap (#542) still belongs to the
   pass that is ending: the store keeps the judged pass until the position, which is read from the
   audio clock, drops to the loop's start, and a press in between judges it again as missed (the step
-  is taken back; since #547 that is no longer audible: `markMissed` sets the tempo outside the
-  loop handler, the ending pass already plays at the pre-step tempo, so the engine's re-plan cuts at
-  the wrap and the next pass starts at the old tempo from its first note. A press in the last 50 ms
+  is taken back; since #547 that is no longer audible when the missed pass repeats at the ending
+  pass's pace (`onMiss: 'repeat'`, or step 0): `markMissed` sets the tempo outside the loop handler,
+  so the engine's re-plan cuts at the wrap and the next pass starts at the old tempo from its first
+  note. With `onMiss: 'stepDown'` the target differs from the ending pass's pace, so the re-plan cuts
+  50 ms ahead and the last up to 0.5 s of the ending pass is slowed (a take-back that cuts at the
+  handed-out wrap is part C). A press in the last 50 ms
   before the wrap re-plans 50 ms into the next pass, a drift of under 3 ms at a 5 percent step). The position is `context.currentTime`, not
   compensated for the output latency, so a press within that latency after the wrap still counts
   for the new pass. A pause between the event and the wrap drops the verdict and restores the

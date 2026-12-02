@@ -59,8 +59,19 @@ animation frame -> currentTime -> position event
   falls between becomes a note plus a struck note (only when the cut lies between the two notes of a
   pair), round-robin counters advance, and a choke or steal a cancelled note made on a kept voice
   stays, so slowing down, a kept let-ring note ends at its old time without its release sample
-  (documented, not restored). A tempo set inside a `loop` handler (the speed trainer's step) keeps
-  applying exactly at the wrap, with nothing to cancel.
+  (documented, not restored). A note tied over the old loop end is also cut there: it was handed
+  out clipped to the loop end, and the continuation after it is not struck again (a re-strike at the
+  barline would be worse than a short sustain). This happens only when a tie crosses the end of the
+  loop and the loop is cleared or lengthened in the last 0.5 s of a pass, while the clipped origin
+  is already out (`transport-replan.test.ts` pins it). A tempo set inside a `loop` handler (the
+  speed trainer's step) keeps applying exactly at the wrap, with nothing to cancel.
+
+  **A control call can deliver `loop` before it returns.** A re-plan hands out a full window at
+  once, so a faster tempo or a loop change can bring a wrap into it that the old window had not
+  reached, and its `loop` event is emitted inside `setTempo` or `setLoop`. A caller that mirrors the
+  tempo or loop and judges passes from the event writes its mirror before it calls the engine (the
+  audio service does). `LoopEvent.when` is the wrap's time when the event fired; a later re-plan can
+  move the wrap.
 
   `Beat.mix` changes are in neither column: they are scheduled at their beat, so they are exact at any window.
 
