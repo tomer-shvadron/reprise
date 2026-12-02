@@ -1,4 +1,4 @@
-import { createTrack } from '@reprise/model';
+import { applyCommand, createTrack, setTrackProperties } from '@reprise/model';
 import type { Id, Score } from '@reprise/model';
 import { note, score } from '@reprise/model/testing';
 import type { BeatSpec } from '@reprise/model/testing';
@@ -548,6 +548,29 @@ describe('a load that is overtaken', () => {
     await engine.load(song, packOptions([{ trackId: id, files: next.files }]));
     engine.play();
     expect(level(await render())).toBeGreaterThan(0.004);
+    engine.dispose();
+  });
+});
+
+describe('a track that leaves its pack in a timeline-neutral load (#564)', () => {
+  it('plays the GM instrument again', async () => {
+    const song = quarters(1);
+    const id = song.tracks[0]?.id ?? '';
+    const pack = syntheticSfzPack({ frequency: PACK_HZ });
+    const { engine, live } = await setup();
+    await engine.load(song, packOptions([{ trackId: id, files: pack.files }]));
+    expect(isPack(live().sampler.instrumentAt(id, 5))).toBe(true);
+    // A channel edit is timeline-neutral; the load drops the track's pack.
+    const edited = applyCommand(
+      song,
+      setTrackProperties({ trackId: id }, { channel: { volume: 50 } }),
+    ).score;
+    await engine.load(edited, { tier: 'gm', packs: [] });
+    const { sampler, bank } = debugAudioEngine(engine);
+    const track = edited.tracks[0];
+    if (!track) throw new Error('a track expected');
+    expect(isPack(live().sampler.instrumentAt(id, 5))).toBe(false);
+    expect(sampler?.instrumentAt(id, 5)).toBe(bank?.instrument(track, track.program));
     engine.dispose();
   });
 });

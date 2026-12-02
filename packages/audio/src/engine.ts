@@ -1,7 +1,7 @@
 import type { Id, Score, Track } from '@reprise/model';
 
 import { ClickSynth } from './click-synth';
-import { lastValue, rampSeconds } from './mix-plan';
+import { lastProgram, lastValue, rampSeconds } from './mix-plan';
 import type { MixPlan } from './mix-plan';
 import { GmBank } from './gm-bank';
 import { outputLatencyOf } from './output-latency';
@@ -782,6 +782,38 @@ export function createAudioEngine(options: AudioEngineOptions): AudioEngine {
   }
 
   /**
+   * After an edit of a track on GM (its program, or leaving its pack): the edited instrument is
+   * set now, which drops every program change handed out ahead (a wrap's baseline reset computed
+   * from the old program, a beat's change of the file), so each is issued again in time order: the
+   * new program at every wrap handed out, then what the file sets at each later pass start (a
+   * wrap, a jump back) and at each beat ahead. The current run's start is not re-issued: during a
+   * count-in or just after a seek the run starts on the edited program. Nothing without a plan
+   * (`replan: false`): the edited instrument is set now and the changes ahead are gone, until the
+   * next wrap or the file's next change is handed out.
+   */
+  function restoreProgram(track: Track, plan: MixPlan | undefined): void {
+    if (!live) return;
+    const { sampler } = live;
+    const now = bank?.instrument(track, track.program);
+    if (!now) return;
+    sampler.setInstrument(track.id, now);
+    if (!plan) return;
+    const put = (program: number, at: number): void => {
+      const instrument = bank?.instrument(track, program);
+      if (instrument) sampler.setInstrument(track.id, instrument, at);
+    };
+    for (const item of plan.ahead) {
+      if (item.kind === 'start') {
+        const program =
+          lastProgram(item.settled, track.id) ?? (item.crossing ? track.program : undefined);
+        if (program !== undefined) put(program, item.when);
+      } else if (item.onset.track.id === track.id && item.onset.mix.program !== undefined) {
+        put(item.onset.mix.program, item.when);
+      }
+    }
+  }
+
+  /**
    * A timeline-neutral edit: channel and program changes go straight to the strips, and a track
    * whose pack instrument changed takes the new one.
    */
@@ -795,11 +827,16 @@ export function createAudioEngine(options: AudioEngineOptions): AudioEngine {
     const sampler = live?.sampler;
     const held = new Set(sampler?.trackIds);
     const reprogrammed = new Set<Id>();
-    // Read once, and only for an edit that moved a channel, for what a volume or pan edit must
-    // re-issue ahead (`restoreMix`).
-    const plan = next.tracks.some(
-      (track, index) => previous.tracks[index]?.channel !== track.channel,
-    )
+    // Read once, and only for an edit that moved a channel or a GM program, for what a volume, pan or
+    // program edit must re-issue ahead (`restoreMix`, `restoreProgram`).
+    const plan = next.tracks.some((track, index) => {
+      const old = previous.tracks[index];
+      return (
+        old?.channel !== track.channel ||
+        // A track on GM after the edit puts its program changes ahead back.
+        (!loadedPacks.has(track.id) && (old.program !== track.program || swapped.has(track.id)))
+      );
+    })
       ? live?.transport.mixPlan()
       : undefined;
     next.tracks.forEach((track, index) => {
@@ -823,8 +860,13 @@ export function createAudioEngine(options: AudioEngineOptions): AudioEngine {
         } else sampler.setTrack(track.id, edited);
       }
       if (resample || old.program !== track.program) {
-        const instrument = instrumentFor(track, track.program);
-        if (instrument) sampler.setInstrument(track.id, instrument);
+        // A track on GM after the edit (a program edit, or a track that left its pack) puts the
+        // changes ahead back; a pack's instrument is the same whatever the program, so what was
+        // handed out stays right.
+        if (loadedPacks.has(track.id) || !bank) {
+          const instrument = instrumentFor(track, track.program);
+          if (instrument) sampler.setInstrument(track.id, instrument);
+        } else restoreProgram(track, plan);
       }
     });
     if (reprogrammed.size === 0) return latestDecode ?? decode(next);

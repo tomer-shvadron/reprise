@@ -87,6 +87,15 @@ export function lastValue(onsets: readonly MixOnset[], id: Id, part: MixPart): n
   return value;
 }
 
+/** The program the last of `onsets` that is track `id`'s own beat gives it, if any does. */
+export function lastProgram(onsets: readonly MixOnset[], id: Id): number | undefined {
+  let value: number | undefined;
+  for (const { track, mix } of onsets) {
+    if (track.id === id && mix.program !== undefined) value = mix.program;
+  }
+  return value;
+}
+
 /** The seconds a change's `duration` (in quarters) takes at `secondsPerTick`. */
 export function rampSeconds(duration: number | undefined, secondsPerTick: number): number {
   return (duration ?? 0) * PPQ * secondsPerTick;
