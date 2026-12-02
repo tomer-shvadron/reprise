@@ -179,25 +179,40 @@ export class ChannelStrip {
    * and an idle path is disconnected after it), and sets the reverb send. A spec with no insert
    * stage leaves the direct connection alone, which is bit-identical to a strip with no effects.
    */
-  setEffects(spec: EffectSpec | undefined, driven: MixSends = NOT_DRIVEN): void {
+  setEffects(spec: EffectSpec | undefined, driven: MixSends = NOT_DRIVEN): MixSends {
     const key = JSON.stringify([spec ?? {}, driven]);
-    if (key === this.#spec) return;
+    if (key === this.#spec) return { reverb: false, chorus: false };
     this.#spec = key;
     const inline = spec !== undefined && INLINE_STAGES.some((stage) => spec[stage] !== undefined);
+    let chorus = false;
     if (spec && inline) {
       if (this.#chain && this.#chain.stagesChangedBy(spec) <= 1) {
         // One stage's switch is its own crossfade.
-        this.#chain.apply(spec, false, driven.chorus);
+        chorus = this.#chain.apply(spec, false, driven.chorus);
       } else {
         // A preset change moves several stages whose levels differ mid-fade: cross over from the
-        // old chain to a new one, built only here, when the slot asks for it.
-        this.#slot.set(() => this.#build(spec, driven.chorus), false, true);
+        // old chain to a new one, built only here, when the slot asks for it (at once, as the
+        // crossover is direct), with a lane at the spec's level.
+        this.#slot.set(
+          () => {
+            const path = this.#build(spec, driven.chorus);
+            chorus = driven.chorus && spec.modulation !== undefined;
+            return path;
+          },
+          false,
+          true,
+        );
       }
     } else if (this.#chain) {
       this.#chain = undefined;
       this.#slot.set(undefined);
     }
-    this.#setSend(spec?.reverb?.send ?? 0, spec?.reverb !== undefined, driven.reverb);
+    const reverb = this.#setSend(
+      spec?.reverb?.send ?? 0,
+      spec?.reverb !== undefined,
+      driven.reverb,
+    );
+    return { reverb, chorus };
   }
 
   #build(spec: EffectSpec, drivenMix: boolean): Path {
@@ -213,8 +228,11 @@ export class ChannelStrip {
     };
   }
 
-  /** `hold` keeps the send connected at 0, for a track whose beats raise it later. */
-  #setSend(level: number, hold: boolean, driven: boolean): void {
+  /**
+   * `hold` keeps the send connected at 0, for a track whose beats raise it later. Returns whether
+   * the lane was put at a starting level here while the file drives it.
+   */
+  #setSend(level: number, hold: boolean, driven: boolean): boolean {
     let moved = level !== this.#sendLevel || hold !== this.#sendWasHeld;
     // Ownership: the file drove the send before and still does, so a beat's change handed out
     // ahead stays and an edited level is only the new baseline under it.
@@ -248,10 +266,10 @@ export class ChannelStrip {
           this.#sendLane?.set(level);
         }
       }
-      return;
+      return driven && (created || moved || ownership);
     }
     const send = this.#send;
-    if (!send) return;
+    if (!send) return false;
     this.#sendLane?.cancelAfter(this.#context.currentTime);
     this.#sendLane?.set(0);
     this.#effects.defer(this.#context.currentTime + SEND_IDLE_SECONDS, () => {
@@ -261,6 +279,16 @@ export class ChannelStrip {
       this.#send = undefined;
       this.#sendLane = undefined;
     });
+    return false;
+  }
+
+  /**
+   * Drops the reverb send's or the chorus mix's changes scheduled after `when`, whichever of
+   * `parts` is set, and nothing else: the fader, the pan and the other part keep what they have.
+   */
+  cancelChannelSends(parts: { reverb?: boolean; chorus?: boolean }, when: number): void {
+    if (parts.reverb) this.#sendLane?.cancelAfter(when);
+    if (parts.chorus) this.#chain?.cancelAfter(when);
   }
 
   /**
@@ -329,6 +357,23 @@ export class ChannelStrip {
     this.#wah?.cancelAfter(when);
     this.#gain = this.#gainTargets.at(-1)?.value ?? this.#gain;
     this.#pan = this.#panTargets.at(-1)?.value ?? this.#pan;
+  }
+
+  /**
+   * Drops the gain or the pan changes scheduled after `when`, whichever of `parts` is set, and
+   * nothing else (`cancelAfter` for those two params): a ramp moving then is held and glides to the
+   * value in effect, which the caller replaces at once. The engine re-issues what the file hands
+   * out ahead after an edit of that parameter.
+   */
+  cancelMix(parts: { gain?: boolean; pan?: boolean }, when: number): void {
+    if (parts.gain) {
+      this.#gainTargets = this.#cancel(this.#fader.gain, this.#gainTargets, when);
+      this.#gain = this.#gainTargets.at(-1)?.value ?? this.#gain;
+    }
+    if (parts.pan) {
+      this.#panTargets = this.#cancel(this.#panner.pan, this.#panTargets, when);
+      this.#pan = this.#panTargets.at(-1)?.value ?? this.#pan;
+    }
   }
 
   /**

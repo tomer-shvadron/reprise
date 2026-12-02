@@ -283,6 +283,7 @@ switch described above.
 | `setLoop({ startBar, endBar })` | Master-bar ids, inclusive. In playback order the occurrence holding the playhead wins, then the next one, then the first. `undefined` clears the loop. Re-plans within 50 ms.                                                                       |
 | `setCountIn(on)`                | One bar of clicks before the first beat (see below).                                                                                                                                                                                                |
 | `setMetronome(on, volume)`      | A click per beat of the time signature, accented on the downbeat; `volume` 0 to 1 is the metronome's level only. Turning it on adds the clicks of the handed-out window from 50 ms on.                                                              |
+| `mixPlan()`                     | The mixer changes around the playhead: those before it (settled) and those handed out after it, a wrap's replay included; `undefined` with nothing running or with `replan: false` (#547, part B2). The engine reads it after an edit.              |
 | `setCountInVolume(volume)`      | 0 to 1 (`RangeError` outside); the level of the count-in clicks, which go to their own click synth (`countIn` option, a second `ClickSynth` by default), 0.7 until set.                                                                             |
 | `on(event, handler)`            | `position`, `state`, `loop`; returns an unsubscribe.                                                                                                                                                                                                |
 | `dispose()`                     | Cuts everything, stops the timers, drops handlers, disposes the sinks.                                                                                                                                                                              |
@@ -642,6 +643,9 @@ sampler.setInstrument(trackId, instrument, at); // a program change: notes from 
 sampler.instrumentAt(trackId, when); // the instrument a note starting at `when` plays
 sampler.setTrack(trackId, { volume, pan, mute, solo }); // AudioEngine.setTrack, 0..127 units
 sampler.setTrack(trackId, { volume }, { at, ramp }); // a scheduled mixer change: at `at`, gliding over `ramp` s
+const reset = sampler.setEffects(trackId, spec, { reverb, chorus }); // the parts the file drives whose lane it put at a starting level
+sampler.cancelChannelSends(trackId, { reverb: true }, when); // drops only the named send lanes' pending changes after `when`
+sampler.cancelTrackParams(trackId, { volume: true }, when); // drops only the volume or pan changes scheduled after `when`
 const voice = sampler.noteOn(trackId, {
   key,
   velocity,
@@ -923,20 +927,28 @@ level is then the new baseline and the change lands on top of it, at its time. W
 either way (a preset taking the part over, the switch or a bypass dropping it, the file taking it
 back), or the part is not file-driven, what was handed out is cancelled, whatever the new level.
 A kept change over an edited level is re-issued through `ScheduledValue.rebase`, so a ramp starts
-from the new level and a later ramp from the value the kept change left. Open gap: when a part
-_becomes_ file-driven during playback, its changes handed out ahead are lost, and so is the value
-the beats before the playhead had given it: a bypass toggled off, `setChannelEffects(true)`, a
-preset removed, an `allTracks` change on another track that gives this part to the file. The part
-sits at the track's starting level until the next run start, seek or loop wrap. A move of
-ownership sets the level again, so a change that had already landed does not stay on a part the
-file left. One more case of the same family: a level edit replaces a beat change already in effect,
-since the lane cannot tell a beat's change from a baseline (a step to 0.4 that landed becomes the
-edited 0.25, and a ramp under way holds and then ends at the edited level); the edited level is
-heard until that part's next change, a seek, a loop wrap or a stop and play. Keeping pending
-changes across these cannot work (a bypassed chorus path is disposed and rebuilt with a fresh lane,
-a send's lane is dropped after 0.1 s, and nothing is handed out while the part is not driven); the
-fix, for all of them, is the scheduler's re-plan of #547, which restores the settled mix at the playhead and
-re-issues the window.
+from the new level and a later ramp from the value the kept change left. With re-planning on, an edit
+that puts a send or chorus lane the file drives at a starting level (a part becoming file-driven: a
+bypass brought back, `setChannelEffects(true)`, a preset removed, an `allTracks` change on another
+track reaching it; or a level edit over a change in effect) has that lane put back as a seek would:
+`Sampler.setEffects` returns the parts it reset, and the engine cancels those lanes' pending
+changes only (`Sampler.cancelChannelSends`), sets the value the beats before the playhead give,
+now, then each change handed out ahead, in time order, a wrap's baseline and replay included. The
+data comes from `Transport.mixPlan()` (`mix-plan.ts`). No note, program or wah is touched and
+nothing rewinds. Two edges stay: a beat ramp running when the edit lands takes its final value at
+once (as a seek gives), and a chorus stage brought back within its own 20 ms fade is built later
+with a fresh lane, so the restore lands on the fading lane and is lost. With `replan: false` there
+is no plan and the gap stays: the part sits at the track's starting level until the next run
+start, seek or loop wrap. A move of ownership sets the level again, so a change that had already
+landed does not stay on a part the file left. A channel volume or pan edit (a fader's commit, an undo, a redo) sets
+the parameter it moved to the edited value now, whether or not the file changed it before the
+playhead; it stays until the file's next change of it, or a wrap or seek replays the file's values.
+The parameter the edit did not move is never touched: a pan edit never moves the volume, nor the
+reverse (with `replan: false` and when stopped too). With re-planning on, what is handed out ahead
+for the edited parameter is cancelled and issued again from the new channel value (`restoreMix`: a
+wrap's baseline reset, a ramp's start level, the file's own changes at their times); with
+`replan: false` there is no plan, so a wrap's reset handed out before the edit still lands at the
+old channel level, and a ramp ahead still starts from the old one.
 
 **Level step.** A voice is mono and the chorus stage's head is stereo, and a `StereoPannerNode`
 pans mono at about -3 dB per side where stereo input passes through at centre. A strip through

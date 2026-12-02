@@ -407,6 +407,96 @@ describe("a beat's reverb and chorus changes on a prebuilt strip", () => {
     });
   });
 
+  describe('what an edit reports having reset, for the engine to restore (#547)', () => {
+    const BOTH_AT_ZERO: EffectSpec = { ...CHORUS_AT_ZERO, ...SEND_AT_ZERO };
+    const driven: MixSends = { reverb: true, chorus: true };
+    const none: MixSends = { reverb: false, chorus: false };
+
+    function sampler() {
+      const context = offline(1);
+      const made = new Sampler(context, { defer: new ManualDefer().defer });
+      made.addTrack(strip, sineInstrument());
+      return made;
+    }
+
+    it('reports the reverb part becoming driven, and the chorus stage brought back under a driven mix', () => {
+      const made = sampler();
+      expect(made.setEffects('a', BOTH_AT_ZERO, none)).toEqual(none);
+      expect(made.setEffects('a', BOTH_AT_ZERO, { reverb: true, chorus: false })).toEqual({
+        reverb: true,
+        chorus: false,
+      });
+      // The stage goes away and comes back, the file driving the mix throughout.
+      made.setEffects('a', SEND_AT_ZERO, { reverb: true, chorus: true });
+      expect(made.setEffects('a', BOTH_AT_ZERO, driven).chorus).toBe(true);
+    });
+
+    it('reports a preset swap built under a driven chorus', () => {
+      const made = sampler();
+      made.setEffects('a', CHORUS_AT_ZERO, driven);
+      // Several stages change at once: the strip crosses over to a new chain.
+      const swapped: EffectSpec = { ...EFFECT_PRESETS.distortion, ...CHORUS_AT_ZERO };
+      expect(made.setEffects('a', swapped, driven).chorus).toBe(true);
+    });
+
+    it('reports a kept ownership only when the level moved', () => {
+      const made = sampler();
+      made.setEffects(
+        'a',
+        { reverb: { send: 0.1 }, modulation: { ...CHANNEL_CHORUS, mix: 0.1 } },
+        driven,
+      );
+      expect(
+        made.setEffects(
+          'a',
+          { reverb: { send: 0.2 }, modulation: { ...CHANNEL_CHORUS, mix: 0.2 } },
+          driven,
+        ),
+      ).toEqual(driven);
+      // Same levels, only another key part (no change to either lane): nothing reset.
+      expect(
+        made.setEffects(
+          'a',
+          { reverb: { send: 0.2 }, modulation: { ...CHANNEL_CHORUS, mix: 0.2 } },
+          driven,
+        ),
+      ).toEqual(none);
+    });
+
+    it('reports nothing for a part the file does not drive, or for an unchanged key', () => {
+      const made = sampler();
+      expect(made.setEffects('a', BOTH_AT_ZERO, none)).toEqual(none);
+      expect(made.setEffects('a', { reverb: { send: 0.3 } }, none)).toEqual(none);
+      made.setEffects('a', BOTH_AT_ZERO, driven);
+      expect(made.setEffects('a', BOTH_AT_ZERO, driven)).toEqual(none);
+    });
+
+    it("cancelChannelSends drops only the send lane's pending targets", async () => {
+      const BEAT = 0.8;
+      const early = (made: Sampler) => {
+        made.setChannelSends('a', { chorus: 127, reverb: 127 }, { at: BEAT });
+      };
+      const cancelling = (made: Sampler) => [
+        {
+          at: 0.3,
+          run: () => {
+            made.cancelChannelSends('a', { reverb: true }, 0.3);
+          },
+        },
+      ];
+      const notes = [
+        [0.05, 0.2],
+        [0.9, 1.0],
+      ] as const;
+      const [left, right] = await run(BOTH_AT_ZERO, notes, early, 2, cancelling, driven);
+      // The chorus change at the beat stays, the reverb one is gone: no tail after the second note.
+      expect(side(left, right, 0.92, 0.99)).toBeGreaterThan(1e-3);
+      expect(rms(left, 1.4, 1.9)).toBe(0);
+      const [plain] = await run(BOTH_AT_ZERO, notes, early, 2, undefined, driven);
+      expect(rms(plain, 1.4, 1.9)).toBeGreaterThan(1e-4);
+    });
+  });
+
   it('renders a send held at 0 exactly as no send', async () => {
     const [bare] = await run(undefined, [[0.05, 0.2]]);
     const [held] = await run(SEND_AT_ZERO, [[0.05, 0.2]]);
