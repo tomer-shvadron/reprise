@@ -6,6 +6,7 @@ import {
   cutAtTick,
   cutAtTime,
   graceStart,
+  lastWrapFrom,
   loopCut,
   paceCut,
   piecesAfter,
@@ -272,5 +273,34 @@ describe('a graced beat at a loop end', () => {
       expect(decide(range, { startTick: 960, endTick: 3840 }, 1.5)).toBeUndefined();
       expect(windowChange(line, here, range, undefined, 3500, 1.5)).toBeUndefined();
     });
+  });
+});
+
+describe('lastWrapFrom', () => {
+  const wrapAt = (time: number) => segment(time, 0, fast, { wrap: true });
+
+  it('is undefined with no wrap handed out', () => {
+    expect(lastWrapFrom([segment(0, 0, fast), segment(1, 1920, slow)], 0)).toBeUndefined();
+  });
+
+  it('is the time of a wrap at or after d0, and undefined for one before it', () => {
+    const segments = [segment(0, 0, fast), wrapAt(2)];
+    expect(lastWrapFrom(segments, 1.5)).toBe(2);
+    expect(lastWrapFrom(segments, 2)).toBe(2);
+    expect(lastWrapFrom(segments, 2.5)).toBeUndefined();
+  });
+
+  it('is the later of two wraps', () => {
+    expect(lastWrapFrom([segment(0, 0, fast), wrapAt(1), wrapAt(2)], 0.5)).toBe(2);
+  });
+
+  it('is the time shared by a crossing and the pace step that retimes at it', () => {
+    const segments = [segment(0, 0, fast), wrapAt(2), segment(2, 0, slow, { wrap: true })];
+    expect(lastWrapFrom(segments, 1)).toBe(2);
+  });
+
+  it('ignores a jump back', () => {
+    expect(lastWrapFrom([segment(0, 0, fast), wrapAt(1), segment(2, 0, fast)], 0.5)).toBe(1);
+    expect(lastWrapFrom([segment(0, 0, fast), segment(2, 0, fast)], 0.5)).toBeUndefined();
   });
 });

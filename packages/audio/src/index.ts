@@ -15,6 +15,7 @@ export type {
   PlaybackState,
   PositionEvent,
   TempoMode,
+  TempoOptions,
   TransportEvents,
   Unsubscribe,
 } from './engine';

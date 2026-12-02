@@ -1197,3 +1197,336 @@ describe('a loop whose first beat has a grace note, re-planned at its wrap (#547
     }
   });
 });
+
+describe('a take-back from the handed-out wrap (#547, part C)', () => {
+  const WRAP = LATENCY + BAR;
+
+  function wrapRig(options: { replan?: boolean; plain?: boolean } = {}) {
+    const song = sixteenths();
+    const bar = song.masterBars[1];
+    if (!bar) throw new Error('no bar');
+    const r = rig(song, 14, options);
+    r.transport.setLoop({ startBar: bar.id, endBar: bar.id });
+    return r;
+  }
+
+  interface Trial {
+    options?: { replan?: boolean; plain?: boolean };
+    /** The step the trainer takes inside the handler of pass 1. */
+    step?: number;
+    /** What the take-back does, at `at`. */
+    actions?: { at: number; run: (t: Transport) => void }[];
+    /** Runs on the rig before play. */
+    setup?: (r: Rig) => void;
+  }
+
+  async function trial({ options, step, actions = [], setup }: Trial) {
+    const r = wrapRig(options);
+    setup?.(r);
+    r.transport.on('loop', (loop) => {
+      if (loop.pass === 1 && step !== undefined) r.transport.setTempo('percent', step);
+    });
+    r.transport.play();
+    await drive(r.context, {
+      tickers: [r.scheduler],
+      actions: actions.map(({ at, run }) => ({
+        at,
+        run: () => {
+          run(r.transport);
+        },
+      })),
+    });
+    return r;
+  }
+
+  const rows = (r: Rig) => byWhen(r.sink.heard().notes).map((n) => [n.when, n.playbackTick]);
+  const replans = (r: Rig) => r.sink.cuts.filter((entry) => entry.kind === 'replan');
+  const after = (r: Rig, from: number, count: number) =>
+    byWhen(r.sink.heard().notes)
+      .filter((n) => n.when >= from - 1e-9)
+      .slice(0, count);
+
+  it('keeps the ending pass at its pace and starts the next one at the new tempo (stepDown shape)', async () => {
+    const r = await trial({
+      step: 50,
+      actions: [
+        {
+          at: WRAP - 0.3,
+          run: (t) => {
+            t.setTempo('percent', 200, { fromWrap: true });
+          },
+        },
+      ],
+    });
+    const before = byWhen(r.sink.heard().notes).filter((n) => n.when < WRAP - 1e-9);
+    for (const [i, n] of before.entries()) expect(n.when).toBeCloseTo(oldGrid(i), 6);
+    for (const [i, n] of after(r, WRAP, 16).entries()) {
+      expect(n.when).toBeCloseTo(WRAP + (i * SIXTEENTH) / 2, 6);
+    }
+    expect(replans(r)).toHaveLength(1);
+    expect(replans(r)[0]?.when).toBeCloseTo(WRAP, 6);
+    expect(r.wraps.filter((when) => Math.abs(when - WRAP) < 1e-6)).toHaveLength(2);
+    expect(r.loops.filter((loop) => loop.pass === 1)).toHaveLength(1);
+  });
+
+  it('does the same when the judged pass took no step', async () => {
+    const r = await trial({
+      actions: [
+        {
+          at: WRAP - 0.3,
+          run: (t) => {
+            t.setTempo('percent', 50, { fromWrap: true });
+          },
+        },
+      ],
+    });
+    const before = byWhen(r.sink.heard().notes).filter((n) => n.when < WRAP - 1e-9);
+    for (const [i, n] of before.entries()) expect(n.when).toBeCloseTo(oldGrid(i), 6);
+    for (const [i, n] of after(r, WRAP, 16).entries()) {
+      expect(n.when).toBeCloseTo(WRAP + i * SIXTEENTH * 2, 6);
+    }
+    expect(replans(r)[0]?.when).toBeCloseTo(WRAP, 6);
+  });
+
+  it('is a plain setTempo when the wrap is closer than 50 ms', async () => {
+    const at = WRAP - 0.03;
+    const r = await trial({
+      actions: [
+        {
+          at,
+          run: (t) => {
+            t.setTempo('percent', 50, { fromWrap: true });
+          },
+        },
+      ],
+    });
+    const plain = await trial({
+      actions: [
+        {
+          at,
+          run: (t) => {
+            t.setTempo('percent', 50);
+          },
+        },
+      ],
+    });
+    expect(rows(r)).toEqual(rows(plain));
+    // Cut within a note or two of the call plus the margin, not at the wrap.
+    expect(replans(r)[0]?.when ?? 0).toBeGreaterThanOrEqual(at + REPLAN_MARGIN - 1e-6);
+    expect(replans(r)[0]?.when ?? 0).toBeLessThan(at + REPLAN_MARGIN + SIXTEENTH);
+    const keys = r.sink
+      .heard()
+      .notes.map((n) => `${String(n.playbackTick)}:${String(n.note.string)}:${n.when.toFixed(4)}`);
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  it('is a plain setTempo when the crossing is not handed out yet', async () => {
+    const at = WRAP - 0.8;
+    const r = await trial({
+      actions: [
+        {
+          at,
+          run: (t) => {
+            t.setTempo('percent', 50, { fromWrap: true });
+          },
+        },
+      ],
+    });
+    const plain = await trial({
+      actions: [
+        {
+          at,
+          run: (t) => {
+            t.setTempo('percent', 50);
+          },
+        },
+      ],
+    });
+    expect(rows(r)).toEqual(rows(plain));
+  });
+
+  it('cuts nothing when the pace from the wrap is already the new one', async () => {
+    const r = await trial({
+      step: 50,
+      actions: [
+        {
+          at: WRAP - 0.3,
+          run: (t) => {
+            t.setTempo('percent', 50, { fromWrap: true });
+          },
+        },
+      ],
+    });
+    expect(replans(r)).toHaveLength(0);
+    expect(r.sink.notes.filter((n) => n.cancelled)).toHaveLength(0);
+  });
+
+  it('re-plans at once inside the throttle, with no trailing re-plan before the wrap', async () => {
+    const r = await trial({
+      actions: [
+        {
+          at: WRAP - 0.35,
+          run: (t) => {
+            t.setTempo('percent', 80);
+          },
+        },
+        {
+          at: WRAP - 0.32,
+          run: (t) => {
+            t.setTempo('percent', 50, { fromWrap: true });
+          },
+        },
+      ],
+    });
+    const cuts = replans(r);
+    expect(cuts).toHaveLength(2);
+    expect(cuts[0]?.when ?? 0).toBeLessThan(WRAP - 0.1);
+    // The 80 % pass moved the wrap to about 2.17 s: the second cut is at that wrap.
+    const wrap = cuts[1]?.when ?? 0;
+    expect(wrap).toBeGreaterThan(WRAP + 0.05);
+    expect(wrap).toBeLessThan(WRAP + 0.1);
+    const middle = byWhen(r.sink.heard().notes).filter(
+      (n) => n.when >= (cuts[0]?.when ?? 0) + 0.1 && n.when < wrap - 1e-9,
+    );
+    for (let i = 1; i < middle.length; i++) {
+      expect((middle[i]?.when ?? 0) - (middle[i - 1]?.when ?? 0)).toBeCloseTo(SIXTEENTH / 0.8, 6);
+    }
+    for (const [i, n] of after(r, wrap, 8).entries()) {
+      expect(n.when).toBeCloseTo(wrap + i * SIXTEENTH * 2, 6);
+    }
+  });
+
+  it('is the plain setTempo with replan: false and with a sink without cancelFrom', async () => {
+    for (const options of [{ replan: false }, { plain: true }]) {
+      const at = WRAP - 0.3;
+      const wrap = await trial({
+        options,
+        actions: [
+          {
+            at,
+            run: (t) => {
+              t.setTempo('percent', 50, { fromWrap: true });
+            },
+          },
+        ],
+      });
+      const plain = await trial({
+        options,
+        actions: [
+          {
+            at,
+            run: (t) => {
+              t.setTempo('percent', 50);
+            },
+          },
+        ],
+      });
+      expect(wrap.sink.notes.map((n) => [n.when, n.playbackTick, n.calledAt])).toEqual(
+        plain.sink.notes.map((n) => [n.when, n.playbackTick, n.calledAt]),
+      );
+    }
+  });
+
+  it('cuts at the later of two handed-out wraps when the loop is shorter than the window', async () => {
+    let handed: number[] = [];
+    let wraps: readonly number[] = [];
+    const at = 1.2;
+    const r = await trial({
+      setup: (rg) => {
+        wraps = rg.wraps;
+        rg.transport.setTempo('percent', 800);
+      },
+      actions: [
+        {
+          at,
+          run: (t) => {
+            // `wraps` of the rig is the sink-side list of every wrap handed out so far.
+            handed = [...wraps];
+            t.setTempo('percent', 400, { fromWrap: true });
+          },
+        },
+      ],
+    });
+    const ahead = handed.filter((when) => when >= at + REPLAN_MARGIN);
+    expect(ahead.length).toBeGreaterThanOrEqual(2);
+    expect(replans(r)[0]?.when).toBeCloseTo(Math.max(...ahead), 6);
+    const before = byWhen(r.sink.heard().notes).filter(
+      (n) => n.when > at && n.when < (replans(r)[0]?.when ?? 0) - 1e-9,
+    );
+    for (let i = 1; i < before.length; i++) {
+      expect((before[i]?.when ?? 0) - (before[i - 1]?.when ?? 0)).toBeCloseTo(SIXTEENTH / 8, 6);
+    }
+  });
+
+  it('inside a loop handler it applies at the wrap, as without it', async () => {
+    const run = async (options?: { fromWrap: boolean }) => {
+      const r = wrapRig();
+      r.transport.on('loop', (loop) => {
+        if (loop.pass === 1) r.transport.setTempo('percent', 50, options);
+      });
+      r.transport.play();
+      await drive(r.context, { tickers: [r.scheduler], actions: [] });
+      return r;
+    };
+    const withOption = await run({ fromWrap: true });
+    const without = await run();
+    expect(rows(withOption)).toEqual(rows(without));
+    expect(replans(withOption)).toHaveLength(0);
+  });
+});
+
+describe('a take-back from the wrap over a loop whose first beat has a grace note (#547, part C)', () => {
+  const firstGraced = (): Score =>
+    sixteenths(2, (index) =>
+      index === 0 ? { grace: [{ duration: 16, before: true, notes: [note(1, 3)] }] } : {},
+    );
+
+  async function secondPass(change: (r: Rig) => ((t: Transport) => void) | undefined) {
+    const song = firstGraced();
+    const bar = song.masterBars[0];
+    if (!bar) throw new Error('no bar');
+    const r = rig(song, 14);
+    r.transport.setLoop({ startBar: bar.id, endBar: bar.id });
+    const action = change(r);
+    r.transport.play();
+    await drive(r.context, {
+      tickers: [r.scheduler],
+      actions: action
+        ? [
+            {
+              at: LATENCY + BAR - 0.3,
+              run: () => {
+                action(r.transport);
+              },
+            },
+          ]
+        : [],
+    });
+    const wrap = LATENCY + BAR;
+    return byWhen(r.sink.heard().notes)
+      .filter((n) => n.when >= wrap - 1e-9 && n.when < wrap + BAR - 1e-6)
+      .map((n) => [n.beatIndex, n.when - wrap, n.due - wrap]);
+  }
+
+  it('hears the graced beat once, at the new pace from the wrap', async () => {
+    // The reference: the same pace applied exactly at the wrap, from the loop handler.
+    const reference = await secondPass((r) => {
+      r.transport.on('loop', (loop) => {
+        if (loop.pass === 1) r.transport.setTempo('percent', 200);
+      });
+      return undefined;
+    });
+    const cut = await secondPass(() => (t) => {
+      t.setTempo('percent', 200, { fromWrap: true });
+    });
+    expect(cut).toHaveLength(reference.length);
+    expect(cut.filter((row) => row[0] === 0)).toHaveLength(
+      reference.filter((row) => row[0] === 0).length,
+    );
+    for (const [index, row] of cut.entries()) {
+      for (const [column, value] of row.entries()) {
+        expect(value).toBeCloseTo(reference[index]?.[column] ?? NaN, 6);
+      }
+    }
+  });
+});
