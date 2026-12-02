@@ -1,6 +1,7 @@
 import {
   createAudioEngine,
   GM_BUDGET_BYTES,
+  loopRange,
   Sf2ParseError,
   Sf2Soundfont,
   tierOf,
@@ -28,6 +29,7 @@ import {
   type TrackSound,
 } from '@/state/playback';
 import type { BarRange } from '@/state/selection';
+import { timelineOf } from '@/state/timeline';
 import type { DefaultSounds, InstalledPackSource, PackDirectory } from '@/state/sound-packs';
 
 import { resolveTrackSound } from './track-sound';
@@ -94,7 +96,12 @@ export interface AudioService {
   seek(tick: number): void;
   /** Seconds between the clock positions are read from and what is heard; 0 with no context. */
   outputLatency(): number;
+  /**
+   * Writes `settings.tempo` first, then asks the engine, which can emit a `loop` event before it
+   * returns (a re-plan, #547): `loop` listeners see the new tempo.
+   */
   setTempo(mode: TempoMode, value: number): void;
+  /** Writes `settings.loop` first, for the same reason as `setTempo`. */
   setLoop(range?: BarRange): void;
   setCountIn(on: boolean): void;
   setMetronome(on: boolean, volume: number): void;
@@ -598,13 +605,29 @@ export function createAudioService(options: AudioServiceOptions): AudioService {
     },
 
     setTempo(mode, value) {
-      engine.setTempo(mode, value);
+      // Checked here, since the setting is written before the engine is asked (below).
+      if (!Number.isFinite(value) || value <= 0) {
+        throw new RangeError(`setTempo: value must be a positive number, got ${String(value)}`);
+      }
+      // The setting first: the engine re-plans what is handed out inside this call, and that can
+      // deliver a `loop` event before it returns (#547). Its listeners, the speed trainer's among
+      // them, must already see the new tempo, so the trainer holds instead of judging a pass.
       setSettings({ tempo: { mode, value } });
+      engine.setTempo(mode, value);
     },
 
     setLoop(range) {
-      engine.setLoop(range);
+      // Refused as the engine refuses it, before the setting is written: a loop that can never
+      // play must not reach the listeners, even for the moment before the engine throws.
+      // `engineScore` is the document's score the engine is loading, which can run ahead of the
+      // timeline its transport still holds while packs resolve. So this can pass where the
+      // transport then throws: listeners then see the range for a moment, and the final state is
+      // still right, because `applyLoop` and `resume.ts` set the previous loop back on the error.
+      if (range && loaded && engineScore) loopRange(timelineOf(engineScore), range, 0);
+      // The setting first, for the same reason as `setTempo`: a re-plan across a wrap can emit
+      // `loop` inside the call, and the trainer must see the range changed.
       setSettings({ loop: range });
+      engine.setLoop(range);
     },
 
     setCountIn(on) {

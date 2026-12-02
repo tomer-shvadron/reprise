@@ -1,3 +1,4 @@
+import { REPLAN_MARGIN, REPLAN_THROTTLE } from './replan';
 import type { MetronomeSink } from './sink';
 import { SCHEDULER_LOOKAHEAD, workerTicker } from './ticker';
 import type { Ticker } from './ticker';
@@ -32,7 +33,7 @@ export const DEFAULT_CLICK_SETTINGS: ClickSettings = {
 
 export const CLICK_BPM_RANGE = { min: 10, max: 600 } as const;
 export const CLICK_MAX_BEATS = 32;
-/** Seconds ahead of now a re-timed click may land at the earliest. */
+/** Seconds ahead of now a re-timed click may land at the earliest, when it is not re-planned. */
 const RETIME_FLOOR = 0.01;
 
 export function checkClickSettings(method: string, settings: ClickSettings): void {
@@ -64,17 +65,41 @@ export interface StandaloneClickOptions {
   lookahead?: number;
   /** Seconds between `start` and the first click; 0.03 by default. */
   startLatency?: number;
+  /**
+   * Re-plan the clicks handed out when a setting changes, so it is heard within the re-plan
+   * margin (default true); false, or a sink without `cancelClicksFrom`, changes it at the cursor.
+   */
+  replan?: boolean;
+}
+
+/** A click handed out, with the state before it, so the run can be rewound to just before it. */
+interface Sent {
+  when: number;
+  position: number;
+  sub: number;
+  beat: ClickSettings;
+  /** The bpm its following gap was computed at. */
+  bpm: number;
+}
+
+function sameAccents(a: readonly boolean[], b: readonly boolean[]): boolean {
+  return a.length === b.length && a.every((value, index) => value === b[index]);
 }
 
 /**
  * A click with no score, on the transport's lookahead clock: the position is a beat counter, not a
  * tick, so there is no timeline to build.
  *
- * A new `bpm` re-times the next click from the last one sent, at the new gap, so it never waits out
- * a slow old beat. `beatsPerBar`, `accents` and `subdivision` apply from the next beat boundary: a
- * new `beatsPerBar` takes the bar in progress, which ends early (the next beat is a downbeat when
- * the position is already past the new length) or runs on to the new length. The volume applies at
- * once.
+ * A new `bpm`, `beatsPerBar`, `accents` or `subdivision` re-plans the clicks already handed out:
+ * those that start less than 50 ms from now are kept, the rest are cancelled and handed out again,
+ * so it is heard within 50 ms. A new `bpm` re-times the next click from the last kept one, at the new
+ * gap (never before the cut). `beatsPerBar`, `accents` and `subdivision` apply from the first beat
+ * boundary at or after the cut: a new `beatsPerBar` takes the bar in progress, which ends early
+ * (the next beat is a downbeat when the position is already past the new length) or runs on to the
+ * new length. A change within 100 ms of the last re-plan waits for one trailing re-plan with the
+ * latest settings. Without re-planning (`replan: false`, or a sink with no `cancelClicksFrom`) a
+ * new `bpm` re-times from the last click sent and the rest apply at the next beat boundary, up to
+ * the look-ahead later. The volume applies at once.
  */
 export interface StandaloneClick {
   readonly running: boolean;
@@ -102,14 +127,48 @@ export function createStandaloneClick(options: StandaloneClickOptions): Standalo
   let sub = 0;
   /** `when` of the last click handed out or skipped; undefined until the first. */
   let last: number | undefined;
+  const replanOn = (options.replan ?? true) && typeof sink.cancelClicksFrom === 'function';
+  let sent: Sent[] = [];
+  let lastReplanAt = -Infinity;
+  let replanPending = false;
+
+  /** Cancels the clicks from `REPLAN_MARGIN` on and rewinds to hand them out again with the new settings. */
+  function replan(): void {
+    const now = context.currentTime;
+    replanPending = false;
+    lastReplanAt = now;
+    const cut = now + REPLAN_MARGIN;
+    const index = sent.findIndex((entry) => entry.when >= cut);
+    const first = sent[index];
+    const kept = sent[(index < 0 ? sent.length : index) - 1];
+    if (first) {
+      sink.cancelClicksFrom?.(cut);
+      sent = sent.slice(0, index);
+      position = first.position;
+      sub = first.sub;
+      beat = first.beat;
+      next = first.when;
+    }
+    if (kept && kept.bpm !== settings.bpm) {
+      next = Math.max(kept.when + 60 / settings.bpm / kept.beat.subdivision, cut);
+      // The gap after `kept` is now at the new bpm: a later change back to the old one must re-time it.
+      kept.bpm = settings.bpm;
+    }
+    pump();
+  }
 
   function pump(): void {
+    if (replanPending && context.currentTime - lastReplanAt >= REPLAN_THROTTLE) {
+      replan();
+      return;
+    }
     const horizon = context.currentTime + lookahead;
     while (next < horizon) {
       if (sub === 0) {
         beat = settings;
         if (position >= beat.beatsPerBar) position = 0;
       }
+      sent.push({ when: next, position, sub, beat, bpm: settings.bpm });
       // A stalled page skips what it can no longer play, keeping the bar's phase.
       if (next >= context.currentTime) {
         const stressed = sub === 0 && (beat.accents[position] ?? false);
@@ -123,6 +182,8 @@ export function createStandaloneClick(options: StandaloneClickOptions): Standalo
         position += 1;
       }
     }
+    // Only the last click at or before now can be the one a later cut keeps.
+    while (sent[1] && sent[1].when <= context.currentTime) sent.shift();
   }
 
   const click: StandaloneClick = {
@@ -143,16 +204,34 @@ export function createStandaloneClick(options: StandaloneClickOptions): Standalo
       position = 0;
       sub = 0;
       last = undefined;
+      sent = [];
+      replanPending = false;
       stopTicking = ticker(pump);
       pump();
     },
     update(updated) {
       checkClickSettings('updateClick', updated);
-      const retime =
-        stopTicking !== undefined && last !== undefined && updated.bpm !== settings.bpm;
+      const running = stopTicking !== undefined && last !== undefined;
+      const changed =
+        updated.bpm !== settings.bpm ||
+        updated.beatsPerBar !== settings.beatsPerBar ||
+        updated.subdivision !== settings.subdivision ||
+        !sameAccents(updated.accents, settings.accents);
+      const retime = running && updated.bpm !== settings.bpm;
       settings = updated;
+      if (running && replanOn && changed) {
+        sink.setVolume(updated.volume);
+        if (context.currentTime - lastReplanAt >= REPLAN_THROTTLE) {
+          replan();
+          return;
+        }
+        // Within the throttle: the cursor takes the change now, the trailing re-plan fixes the rest.
+        replanPending = true;
+      }
       // The click at `next` is not out yet, so it can move; never into the past.
       if (retime && last !== undefined) {
+        const lastSent = sent[sent.length - 1];
+        if (lastSent) lastSent.bpm = updated.bpm;
         next = Math.max(
           last + 60 / updated.bpm / beat.subdivision,
           context.currentTime + RETIME_FLOOR,

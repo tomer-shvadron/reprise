@@ -115,7 +115,12 @@ export interface AudioEngine {
   pause(): void;
   stop(): void;
   seek(tick: number): void;
+  /**
+   * Heard within 50 ms (a re-plan, unless `replan` is off). The re-plan can emit `loop`
+   * synchronously, before this call returns, so a caller that mirrors the tempo writes it first.
+   */
   setTempo(mode: TempoMode, value: number): void;
+  /** As `setTempo`: a `loop` event can be emitted before the call returns. */
   setLoop(range?: { startBar: Id; endBar: Id }): void;
   setCountIn(on: boolean): void;
   setMetronome(on: boolean, volume: number): void;
@@ -232,6 +237,12 @@ export interface AudioEngineOptions {
   lookahead?: number;
   /** Seconds between `play` or `seek` and the first sound; 0.03 by default. */
   startLatency?: number;
+  /**
+   * Re-plan what is handed out when a tempo, loop or metronome change, or the standalone click's
+   * settings, would wait out the look-ahead (#547); true by default. False applies each change at
+   * the scheduling cursor, up to the look-ahead later, as before.
+   */
+  replan?: boolean;
 }
 
 /** The live objects behind an engine, for tests and diagnostics; not part of the contract. */
@@ -569,6 +580,11 @@ export function createAudioEngine(options: AudioEngineOptions): AudioEngine {
       ...(options.frames && { frames: options.frames }),
       ...(options.lookahead !== undefined && { lookahead: options.lookahead }),
       ...(options.startLatency !== undefined && { startLatency: options.startLatency }),
+      ...(options.replan !== undefined && { replan: options.replan }),
+      // At every wrap handed out, a re-plan's included: a cancel takes the reset back with the rest.
+      onWrap: (when) => {
+        resetBaseline(when);
+      },
       // Before the run's first window, so the mixer changes it replays land on top.
       onRunStart: () => {
         resetBaseline();
@@ -588,8 +604,6 @@ export function createAudioEngine(options: AudioEngineOptions): AudioEngine {
       emit('position', position);
     });
     transport.on('loop', (loop) => {
-      // Emitted before the next pass is scheduled, so its replayed changes win at `when`.
-      resetBaseline(loop.when);
       emit('loop', loop);
     });
     const click = createStandaloneClick({
@@ -598,6 +612,7 @@ export function createAudioEngine(options: AudioEngineOptions): AudioEngine {
       ...(options.scheduler && { scheduler: options.scheduler }),
       ...(options.lookahead !== undefined && { lookahead: options.lookahead }),
       ...(options.startLatency !== undefined && { startLatency: options.startLatency }),
+      ...(options.replan !== undefined && { replan: options.replan }),
     });
     live = { context, sampler, transport, click };
     if (score) {
@@ -1085,8 +1100,8 @@ export function createAudioEngine(options: AudioEngineOptions): AudioEngine {
     },
 
     setLoop(range) {
-      live?.transport.setLoop(range);
       loopBars = range;
+      live?.transport.setLoop(range);
     },
 
     setCountIn(on) {

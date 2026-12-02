@@ -13,7 +13,18 @@ import {
   wahEventOf,
   withLoop,
 } from './scheduler';
-import type { Anchor, Pace, Run } from './scheduler';
+import type { Anchor, Pace, Run, Segment } from './scheduler';
+import {
+  REPLAN_MARGIN,
+  REPLAN_THROTTLE,
+  clicksFrom,
+  loopCut,
+  paceCut,
+  piecesAfter,
+  samePace,
+  windowChange,
+} from './replan';
+import type { Cut } from './replan';
 import { PREVIEW_LET_RING_SECONDS, PREVIEW_MIN_SECONDS } from './sink';
 import type { InstrumentSink, MetronomeSink } from './sink';
 import { SCHEDULER_LOOKAHEAD, frameTicker, workerTicker } from './ticker';
@@ -37,7 +48,11 @@ export interface PositionEvent {
 export interface LoopEvent {
   /** Completed passes of the loop, from 1. */
   pass: number;
-  /** Context time of the wrap, up to the lookahead after the event fires. */
+  /**
+   * Context time of the wrap, up to the lookahead after the event fires. It is the time when the
+   * event fired: a later re-plan (a tempo or loop change) can move the wrap, so it can be out of
+   * date by then (#547).
+   */
   when: number;
 }
 
@@ -70,7 +85,16 @@ export interface Transport {
    * pedal, undone after its longest note, and never moves the song's.
    */
   previewBeat(trackId: Id, beatId: Id): void;
+  /**
+   * Heard within 50 ms (a re-plan). The re-plan can cross a wrap it hands out again for the first
+   * time, so the `loop` event can be delivered synchronously, before this call returns; a caller
+   * that mirrors the tempo writes it first. Inside a `loop` handler the tempo applies at the wrap.
+   */
   setTempo(mode: TempoMode, value: number): void;
+  /**
+   * Re-plans like `setTempo`: a `loop` event for a wrap the new loop brings into the handed-out
+   * window can be delivered synchronously, before this call returns.
+   */
   setLoop(range?: { startBar: Id; endBar: Id }): void;
   setCountIn(on: boolean): void;
   setMetronome(on: boolean, volume: number): void;
@@ -100,6 +124,19 @@ export interface TransportOptions {
   startLatency?: number;
   /** A run starts (play, resume, a seek or a load while running), before its first window. */
   onRunStart?: () => void;
+  /**
+   * The loop wraps at context time `when`, called for every wrap the scheduler hands out, one a
+   * re-plan hands out again included, and before the next pass is scheduled. The `loop` event
+   * fires once per pass; this fires each time, so what a cancel took back at the wrap (the
+   * engine's mixer baseline) is put again.
+   */
+  onWrap?: (when: number) => void;
+  /**
+   * Re-plan what is handed out when a tempo, loop or metronome change would otherwise wait out
+   * the look-ahead (default true). False, or a sink without `cancelFrom`, applies a change at
+   * the scheduling cursor, as before.
+   */
+  replan?: boolean;
 }
 
 export function createTransport(options: TransportOptions): Transport {
@@ -121,7 +158,13 @@ export function createTransport(options: TransportOptions): Transport {
   let timeline: Timeline | undefined;
   let state: PlaybackState = 'stopped';
   let run: Run | undefined;
-  let anchors: Anchor[] = [];
+  let segments: Segment[] = [];
+  /** Highest loop pass a `loop` event went out for; a re-plan re-crossing a wrap does not repeat it. */
+  let emittedPass = 0;
+  let inLoopHandler = false;
+  /** Context time of the last re-plan, and whether a change since is waiting for the next one. */
+  let lastReplanAt = -Infinity;
+  let replanPending = false;
   /** Context time the run's first tick sounds: when a count-in ends. */
   let runStart = 0;
   let restTick = 0;
@@ -131,6 +174,9 @@ export function createTransport(options: TransportOptions): Transport {
   let loop: TickRange | undefined;
   let countIn = false;
   let metronomeOn = false;
+  /** A loop change since the last re-plan: the next `loop` event counts from the cut's pass. */
+  let loopRearm = false;
+  const replanOn = (options.replan ?? true) && typeof sink.cancelFrom === 'function';
   let cancelScheduler: (() => void) | undefined;
   let cancelFrames: (() => void) | undefined;
 
@@ -157,14 +203,14 @@ export function createTransport(options: TransportOptions): Transport {
     return Math.min(Math.max(tick, 0), Math.max(line.endTick - 1e-6, 0));
   }
 
-  /** The anchor in effect at `time`; anchors it has superseded are dropped. */
+  /** The anchor in effect at `time`; segments it has superseded are dropped. */
   function anchorAt(time: number): Anchor | undefined {
     let index = 0;
-    while (index + 1 < anchors.length && (anchors[index + 1]?.time ?? Infinity) <= time) {
+    while (index + 1 < segments.length && (segments[index + 1]?.anchor.time ?? Infinity) <= time) {
       index += 1;
     }
-    if (index > 0) anchors.splice(0, index);
-    return anchors[0];
+    if (index > 0) segments.splice(0, index);
+    return segments[0]?.anchor;
   }
 
   function currentTick(): number {
@@ -202,7 +248,9 @@ export function createTransport(options: TransportOptions): Transport {
     cancelScheduler = undefined;
     cancelFrames = undefined;
     run = undefined;
-    anchors = [];
+    segments = [];
+    replanPending = false;
+    loopRearm = false;
   }
 
   function finish(): void {
@@ -214,6 +262,20 @@ export function createTransport(options: TransportOptions): Transport {
 
   function pump(): void {
     if (!run || !timeline) return;
+    // Every pump, not only a frame: in a hidden window there are no frames, and a segment per
+    // wrap or step would otherwise pile up for every re-plan to walk. What is left is the stretch
+    // in effect at now and the window ahead of it, at most a look-ahead's worth of wraps.
+    anchorAt(context.currentTime);
+    if (replanPending && context.currentTime - lastReplanAt >= REPLAN_THROTTLE) {
+      replan();
+      return;
+    }
+    refill();
+  }
+
+  /** Hands out everything due within the look-ahead, from the cursor on. */
+  function refill(): void {
+    if (!run || !timeline) return;
     const now = context.currentTime;
     for (;;) {
       const result = advance(timeline, run, {
@@ -222,7 +284,7 @@ export function createTransport(options: TransportOptions): Transport {
         metronome: metronomeOn,
       });
       run = result.run;
-      anchors.push(...result.anchors);
+      segments.push(...result.segments);
       for (const click of result.clicks) {
         (click.countIn ? countInSink : metronome).click(click.when, click.accent);
       }
@@ -248,11 +310,128 @@ export function createTransport(options: TransportOptions): Transport {
         sink.noteOn(noteEventOf(note));
       }
       if (!result.loop) break;
-      emit('loop', result.loop);
+      options.onWrap?.(result.loop.when);
+      if (result.loop.pass > emittedPass) {
+        emittedPass = result.loop.pass;
+        inLoopHandler = true;
+        try {
+          emit('loop', result.loop);
+        } finally {
+          inLoopHandler = false;
+        }
+      }
       if (!isRunning()) return;
     }
     if (state === 'counting-in' && now >= runStart) setState('playing');
     if (run.finished && run.endTime !== undefined && now >= run.endTime) finish();
+  }
+
+  /** A re-plan needs a sink that cancels, and one for the metronome's clicks while it is on. */
+  function canReplan(): boolean {
+    return replanOn && (!metronomeOn || typeof metronome.cancelClicksFrom === 'function');
+  }
+
+  function sameLoop(a: TickRange | undefined, b: TickRange | undefined): boolean {
+    if (!a || !b) return a === b;
+    return a.startTick === b.startTick && a.endTick === b.endTick;
+  }
+
+  /** The legacy change: a new anchor at the cursor, so what is handed out keeps its time. */
+  function retimeAtCursor(): void {
+    if (!run || !timeline) return;
+    const previous = segments[segments.length - 1];
+    const wrap = previous?.wrap === true && previous.anchor.tick === run.cursorTick;
+    run = retime(timeline, run, pace);
+    segments.push({
+      anchor: run.anchor,
+      runStartTick: run.runStartTick,
+      loopPasses: run.loopPasses,
+      wrap,
+      opensAfter: run.cursorTick,
+    });
+  }
+
+  /**
+   * Re-plans from the first moment, at least `REPLAN_MARGIN` ahead, where the handed-out plan
+   * differs from the one the current pace and loop give: cancels what is due from there, rewinds
+   * the run to its state there and hands the window out again before returning.
+   */
+  function replan(): void {
+    if (!run || !timeline) return;
+    const now = context.currentTime;
+    replanPending = false;
+    const d0 = now + REPLAN_MARGIN;
+    const pieces = piecesAfter(timeline, segments, run.cursorTick, d0);
+    let loopChange = loopCut(
+      timeline,
+      segments,
+      pieces,
+      loop,
+      run.finished ? run.endTime : undefined,
+      d0,
+      run.cursorTick,
+    );
+    // The cursor may have passed the grace start of a graced beat at a loop end: cut back to it.
+    loopChange ??= windowChange(timeline, segments, run.loop, loop, run.cursorTick, d0);
+    const paceChange = paceCut(timeline, segments, pieces, pace);
+    // On a tie the loop's cut wins: it rewinds to the old loop end, not to the wrap's first tick.
+    const cut: Cut | undefined =
+      loopChange && paceChange
+        ? paceChange.time < loopChange.time
+          ? paceChange
+          : loopChange
+        : (loopChange ?? paceChange);
+    const rearm = loopRearm;
+    loopRearm = false;
+    if (!cut) {
+      if (!samePace(run.anchor.pace, pace)) retimeAtCursor();
+      run = withLoop(run, loop);
+      if (rearm) emittedPass = run.loopPasses;
+      refill();
+      return;
+    }
+    const segment = segments[cut.index];
+    if (!segment) return;
+    // Only a re-plan that cut starts the throttle: one that found nothing to change costs nothing.
+    lastReplanAt = now;
+    // Nothing before `cut.time` is touched; a note sounding at it keeps its release.
+    sink.cancelFrom?.(cut.time);
+    metronome.cancelClicksFrom?.(cut.time);
+    const atStart = cut.time <= segment.anchor.time;
+    segments = segments.slice(0, cut.index + (atStart ? 0 : 1));
+    const anchor: Anchor = { time: cut.time, tick: cut.tick, pace };
+    const wrap = atStart && segment.wrap;
+    segments.push({
+      anchor,
+      runStartTick: segment.runStartTick,
+      loopPasses: segment.loopPasses,
+      wrap,
+      opensAfter: atStart ? segment.opensAfter : cut.tick,
+    });
+    run = {
+      ...run,
+      anchor,
+      cursorTick: cut.tick,
+      runStartTick: segment.runStartTick,
+      loopPasses: segment.loopPasses,
+      loop,
+      finished: false,
+      endTime: undefined,
+    };
+    if (rearm) emittedPass = segment.loopPasses;
+    // The cancel took back the baseline reset at a wrap this cut starts at; no re-crossing puts it.
+    if (wrap) options.onWrap?.(cut.time);
+    refill();
+  }
+
+  /** The first change re-plans at once; one within the throttle waits for the trailing re-plan. */
+  function requestReplan(meanwhile: () => void): void {
+    if (context.currentTime - lastReplanAt >= REPLAN_THROTTLE) {
+      replan();
+      return;
+    }
+    replanPending = true;
+    meanwhile();
   }
 
   function frame(): void {
@@ -268,7 +447,12 @@ export function createTransport(options: TransportOptions): Transport {
       loop,
       countIn: withCountIn,
     });
-    anchors = [run.anchor];
+    segments = [
+      { anchor: run.anchor, runStartTick: tick, loopPasses: 0, wrap: false, opensAfter: tick },
+    ];
+    emittedPass = 0;
+    replanPending = false;
+    loopRearm = false;
     runStart = run.anchor.time;
     cancelScheduler ??= schedulerTicker(pump);
     cancelFrames ??= frames(frame);
@@ -405,17 +589,29 @@ export function createTransport(options: TransportOptions): Transport {
       }
       tempo = { mode, value };
       pace = paceFor();
-      if (run && timeline) {
-        run = retime(timeline, run, pace);
-        anchors.push(run.anchor);
-      }
+      if (!run || !timeline) return;
+      if (!canReplan() || inLoopHandler) retimeAtCursor();
+      else requestReplan(retimeAtCursor);
     },
 
     setLoop(range) {
+      const before = loop;
       loopBars = range;
       if (!range) loop = undefined;
       else if (timeline) loop = loopRange(timeline, range, currentTick());
-      if (run) run = withLoop(run, loop);
+      if (!run) return;
+      const cursor = run;
+      const legacy = (): void => {
+        if (run) run = withLoop(run, loop);
+      };
+      // The same range again re-plans nothing and does not re-arm the `loop` event.
+      const changed = !sameLoop(before, loop);
+      if (!canReplan() || inLoopHandler || !changed) {
+        run = withLoop(cursor, loop);
+        return;
+      }
+      loopRearm = true;
+      requestReplan(legacy);
     },
 
     setCountIn(on) {
@@ -426,9 +622,21 @@ export function createTransport(options: TransportOptions): Transport {
       if (!Number.isFinite(volume) || volume < 0 || volume > 1) {
         throw new RangeError(`setMetronome: volume must be 0 to 1, got ${String(volume)}`);
       }
+      const was = metronomeOn;
       metronomeOn = on;
       metronome.setVolume(volume);
       if (!on) metronome.silence(context.currentTime);
+      if (on && !was && run && timeline && replanOn) {
+        // The clicks the window handed out without it: nothing is cancelled, no note is touched.
+        for (const click of clicksFrom(
+          timeline,
+          segments,
+          run.cursorTick,
+          context.currentTime + REPLAN_MARGIN,
+        )) {
+          metronome.click(click.when, click.accent);
+        }
+      }
     },
 
     setCountInVolume(volume) {

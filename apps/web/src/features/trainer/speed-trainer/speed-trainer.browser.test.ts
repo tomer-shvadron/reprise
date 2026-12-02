@@ -66,11 +66,22 @@ async function render(step: 'trainer' | 'microtask' | 'press') {
 
   const { sampler } = debugAudioEngine(services.audio.debug().engine);
   if (!sampler) throw new Error('the audio service is not running');
-  const onsets: { when: number; calledAt: number }[] = [];
+  const onsets: { when: number; due: number; calledAt: number; cancelled: boolean }[] = [];
   const noteOn = sampler.noteOn.bind(sampler);
   vi.spyOn(sampler, 'noteOn').mockImplementation((id, request) => {
-    onsets.push({ when: request.when, calledAt: context.currentTime });
+    onsets.push({
+      when: request.when,
+      due: request.due ?? request.when,
+      calledAt: context.currentTime,
+      cancelled: false,
+    });
     return noteOn(id, request);
+  });
+  // A re-plan takes back what is due at or after its cut (#547): those onsets are not heard.
+  const cancelFrom = sampler.cancelFrom.bind(sampler);
+  vi.spyOn(sampler, 'cancelFrom').mockImplementation((when) => {
+    for (const onset of onsets) if (onset.due >= when) onset.cancelled = true;
+    cancelFrom(when);
   });
   const loops: { when: number; arrivedAt: number }[] = [];
   services.playback.subscribe((state, previous) => {
@@ -128,7 +139,7 @@ async function render(step: 'trainer' | 'microtask' | 'press') {
 
   const first = loops[0];
   if (!first) throw new Error('no loop event');
-  const whens = onsets.map((onset) => onset.when);
+  const whens = onsets.filter((onset) => !onset.cancelled).map((onset) => onset.when);
   return {
     first,
     onsets,
@@ -171,21 +182,135 @@ describe('the speed trainer on the real engine', () => {
     expect(atWrap.tempo).toEqual({ mode: 'percent', value: 100 });
     expect(atWrap.recorded).toBe(0);
     expect(status).not.toBe('idle');
-    // From the take-back's cursor on, the notes are at 100 percent again.
-    const settled = onsets
-      .map((onset) => onset.when)
-      .filter((when) => when > first.when + 0.6 && when < first.when + 1.4);
-    expect(settled.length).toBeGreaterThanOrEqual(2);
-    for (const gap of gaps(settled)) expect(gap).toBeCloseTo(0.5, 3);
+    // The take-back re-plans from the wrap (the ending pass already plays at 100 percent), so
+    // every note heard from the wrap on is at 100 percent again: the first pass's 0.25 s gaps,
+    // handed out for the wrap's start, were taken back.
+    const heard = onsets.filter((onset) => !onset.cancelled).map((onset) => onset.when);
+    const fromWrap = heard.filter((when) => when >= first.when - 1e-6 && when < first.when + 1.9);
+    expect(fromWrap[0]).toBeCloseTo(first.when, 3);
+    expect(fromWrap.length).toBeGreaterThanOrEqual(4);
+    for (const gap of gaps(fromWrap)) expect(gap).toBeCloseTo(0.5, 3);
+    expect(onsets.some((onset) => onset.cancelled)).toBe(true);
   });
 
-  it('would miss the boundary if the step ran after the notification, from a microtask', async () => {
-    const { after } = await render('microtask');
+  it('re-times the ending pass from the cut when the step runs after the notification, from a microtask', async () => {
+    const { before } = await render('microtask');
 
-    // The next pass was already scheduled at the old tempo, so its start is not at 200 percent. The
-    // miss is the part of one gap the cursor had already passed, which depends only on where the
-    // driver's ticks fall (1.09 ms at a 0.5 s window, 2.02 ms at 0.2 s). The trainer path lands on
-    // 0.25 to within rounding, so any bound above that tells the two apart at any phase.
-    expect(gaps(after).some((gap) => Math.abs(gap - 0.25) > 1e-6)).toBe(true);
+    // The step missed the boundary: the pass was already handed out at the old tempo. The re-plan
+    // (#547) re-times its tail from 50 ms on instead, so a gap in `before` is no longer 0.5: the
+    // trainer path keeps every gap of the ending pass at 0.5.
+    expect(gaps(before).some((gap) => Math.abs(gap - 0.5) > 1e-3)).toBe(true);
+  });
+});
+
+/**
+ * A trainer run (100 percent, steps of 10 to 130, a pass of bar 2 is 2 s) on the real engine, and
+ * the user changing a control at `at`, 1.3 s or 1.7 s in: the re-plan the control starts can
+ * deliver the loop event inside the call (#547).
+ */
+async function userChange(
+  at: number,
+  change: (services: ReturnType<typeof createAppServices>) => void,
+) {
+  const scheduler = manualTicker();
+  const frames = manualTicker();
+  const context = new OfflineAudioContext({
+    numberOfChannels: 2,
+    length: Math.round(5 * SAMPLE_RATE),
+    sampleRate: SAMPLE_RATE,
+  });
+  const services = createAppServices({
+    platform: fakePlatform(),
+    settings: createTestSettings(),
+    audio: (playback) =>
+      createAudioService({
+        playback,
+        loadSoundfont: () => synthetic,
+        createContext: () => context,
+        scheduler: scheduler.ticker,
+        frames: frames.ticker,
+        startLatency: START,
+        defer: (run) => {
+          run();
+        },
+      }),
+  });
+  const { bytes } = await write(quarters(), 'reprise');
+  await services.document.getState().openBytes('song.reprise', bytes);
+  await services.audio.settled();
+  services.audio.unlock();
+  const bar = services.document.getState().score?.masterBars[1];
+  if (!bar) throw new Error('bar 2 expected');
+  services.audio.setLoop({ startBar: bar.id, endBar: bar.id });
+  const { sampler } = debugAudioEngine(services.audio.debug().engine);
+  if (!sampler) throw new Error('the audio service is not running');
+  const onsets: { when: number; due: number; cancelled: boolean }[] = [];
+  const noteOn = sampler.noteOn.bind(sampler);
+  vi.spyOn(sampler, 'noteOn').mockImplementation((id, request) => {
+    onsets.push({ when: request.when, due: request.due ?? request.when, cancelled: false });
+    return noteOn(id, request);
+  });
+  const cancelFrom = sampler.cancelFrom.bind(sampler);
+  vi.spyOn(sampler, 'cancelFrom').mockImplementation((when) => {
+    for (const onset of onsets) if (onset.due >= when) onset.cancelled = true;
+    cancelFrom(when);
+  });
+  const trainer = createSpeedTrainer(services);
+  const recorded = vi.spyOn(services.practice.getState(), 'recordStep');
+  trainer
+    .getState()
+    .setConfig({ unit: 'percent', start: 100, step: 10, target: 130, repsPerStep: 1 });
+  trainer.getState().start();
+  let calledAt = 0;
+  await drive(context, {
+    tickers: [scheduler, frames],
+    actions: [
+      {
+        at,
+        run: () => {
+          calledAt = context.currentTime;
+          change(services);
+        },
+      },
+    ],
+  });
+  const settings = services.playback.getState().settings;
+  const heard = onsets.filter((onset) => !onset.cancelled).map((onset) => onset.when);
+  const status = trainer.getState().status;
+  const recordedCalls = recorded.mock.calls.length;
+  services.dispose();
+  return { calledAt, settings, heard, status, recordedCalls };
+}
+
+describe('a user control that re-plans across a wrap, with the trainer running (#547)', () => {
+  it('holds the trainer and keeps the user tempo when a faster tempo pulls the wrap into the window', async () => {
+    // At 1.3 s the 100 percent window ends at 1.8 s, before the wrap at 2.1 s; at 200 percent the
+    // wrap falls at about 1.725 s, inside it, so the loop event goes out inside `setTempo`.
+    const { settings, heard, status, recordedCalls } = await userChange(1.3, (services) => {
+      services.audio.setTempo('percent', 200);
+    });
+    expect(settings.tempo).toEqual({ mode: 'percent', value: 200 });
+    expect(status).toBe('held');
+    expect(recordedCalls).toBe(0);
+    // The engine plays the user's tempo, not the step (110) a judged pass would have set.
+    const next = heard.filter((when) => when > 1.8 && when < 3);
+    expect(next.length).toBeGreaterThanOrEqual(4);
+    for (const [index, when] of next.entries()) {
+      if (index > 0) expect(when - (next[index - 1] ?? 0)).toBeCloseTo(0.25, 3);
+    }
+  });
+
+  it('resets the trainer on a loop change near the wrap without judging or recording the old pass twice', async () => {
+    // At 1.7 s the wrap is handed out and its event has been judged (a step to 110 percent). Moving
+    // the loop's start re-crosses the same wrap inside `setLoop`.
+    const { settings, status, recordedCalls } = await userChange(1.7, (services) => {
+      const [first, second] = services.document.getState().score?.masterBars ?? [];
+      if (!first || !second) throw new Error('two bars expected');
+      services.audio.setLoop({ startBar: first.id, endBar: second.id });
+    });
+    expect(status).toBe('idle');
+    // The pass judged at the event is recorded once, when the loop change settles it.
+    expect(recordedCalls).toBe(1);
+    expect(settings.tempo).toEqual({ mode: 'percent', value: 110 });
   });
 });

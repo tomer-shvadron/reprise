@@ -1,8 +1,8 @@
 /**
  * Seconds of audio the scheduler hands out ahead of `currentTime`. A main-thread stall shorter than
  * this plus the 50 ms late tolerance (about 525 ms, less the time since the last tick) loses and
- * delays nothing; whole-score relayouts on a slow machine reach 300 to 800 ms (#542). The price is
- * that a tempo, loop or metronome-on change is heard up to this long after the control moves.
+ * delays nothing; whole-score relayouts on a slow machine reach 300 to 800 ms (#542). A control
+ * that changes what is handed out re-plans it rather than waiting the window out (#547).
  */
 export const SCHEDULER_LOOKAHEAD = 0.5;
 
