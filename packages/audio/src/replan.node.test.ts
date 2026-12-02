@@ -2,12 +2,14 @@ import { note, score } from '@reprise/model/testing';
 import { describe, expect, it } from 'vitest';
 
 import {
+  afterStanding,
   clicksFrom,
   cutAtTick,
   cutAtTime,
   graceStart,
   lastWrapFrom,
   loopCut,
+  loopDecision,
   paceCut,
   piecesAfter,
   samePace,
@@ -272,6 +274,105 @@ describe('a graced beat at a loop end', () => {
     it('decides nothing for the same end or before the grace start', () => {
       expect(decide(range, { startTick: 960, endTick: 3840 }, 1.5)).toBeUndefined();
       expect(windowChange(line, here, range, undefined, 3500, 1.5)).toBeUndefined();
+    });
+  });
+});
+
+describe('loopDecision and afterStanding: a loop decision a too-late change left standing', () => {
+  // The same graced song as above: the grace start of the beat at tick 3840 is 1.875 s.
+  let graced = score().tempo(120).track('guitar');
+  for (let bar = 0; bar < 2; bar++) {
+    graced = graced.bar();
+    for (let beat = 0; beat < 4; beat++) {
+      graced = graced.beat(
+        '4',
+        [note(1, beat)],
+        bar === 1 && beat === 0
+          ? { grace: [{ duration: 16, before: true, notes: [note(1, 3)] }] }
+          : {},
+      );
+    }
+  }
+  const line = createTimeline(graced.build());
+  const range = { startTick: 0, endTick: 3840 };
+  const wrapped = [
+    segment(0, 0, fast, { runStartTick: 0 }),
+    segment(2, 0, fast, { loopPasses: 1, wrap: true, opensAfter: 3840 }),
+  ];
+  const decide = (
+    segments: readonly Segment[],
+    loop: typeof range | undefined,
+    d0: number,
+    cursorTick: number,
+  ) =>
+    loopDecision(
+      line,
+      segments,
+      piecesAfter(line, segments, cursorTick, d0),
+      loop,
+      undefined,
+      d0,
+      cursorTick,
+    );
+
+  it('a wrap the loop would not make, too late: it stands until the wrap and there is no cut', () => {
+    expect(decide(wrapped, undefined, 1.9, 1000)).toEqual({ cut: undefined, standsUntil: 1 });
+  });
+
+  it('the same wrap in time: a cut and nothing standing', () => {
+    const { cut, standsUntil } = decide(wrapped, undefined, 1, 1000);
+    expect(cut).toMatchObject({ index: 0, tick: 3600 });
+    expect(standsUntil).toBeUndefined();
+  });
+
+  it('the new end inside the last piece, too late: it stands to the cursor', () => {
+    expect(decide([segment(0, 0, fast)], range, 1.9, 4800)).toEqual({
+      cut: undefined,
+      standsUntil: 'cursor',
+    });
+  });
+
+  it('the same loop: nothing stands', () => {
+    expect(decide(wrapped, range, 1.9, 1000)).toEqual({ cut: undefined, standsUntil: undefined });
+  });
+
+  it('two standing pieces: the later end', () => {
+    const twice = [
+      ...wrapped,
+      segment(4, 0, fast, { loopPasses: 2, wrap: true, opensAfter: 3840 }),
+    ];
+    // At 3.9 s the second wrap's grace start (3.875 s) is already behind: it is too late to take back.
+    expect(decide(twice, undefined, 3.9, 1000)).toEqual({
+      cut: undefined,
+      standsUntil: 2,
+    });
+  });
+
+  describe('afterStanding', () => {
+    const early = { index: 0, tick: 1000, time: 0.52 };
+
+    it('moves an earlier cut to the start of the standing wrap', () => {
+      const moved = afterStanding(line, wrapped, early, 1, 1000);
+      expect(moved).toEqual({ index: 1, tick: 0, time: 2 });
+    });
+
+    it('keeps a cut at or after the end', () => {
+      const late = { index: 1, tick: 2000, time: 3 };
+      expect(afterStanding(line, wrapped, late, 1, 1000)).toBe(late);
+      const at = { index: 1, tick: 0, time: 2 };
+      expect(afterStanding(line, wrapped, at, 1, 1000)).toBe(at);
+    });
+
+    it('gives no cut for a stretch that runs to the cursor, unless the cut is at it', () => {
+      const one = [segment(0, 0, fast)];
+      expect(afterStanding(line, one, early, 'cursor', 4800)).toBeUndefined();
+      const atCursor = { index: 0, tick: 4800, time: 2.5 };
+      expect(afterStanding(line, one, atCursor, 'cursor', 4800)).toBe(atCursor);
+    });
+
+    it('keeps the cut when nothing stands, and none when there is none', () => {
+      expect(afterStanding(line, wrapped, early, undefined, 1000)).toBe(early);
+      expect(afterStanding(line, wrapped, undefined, 1, 1000)).toBeUndefined();
     });
   });
 });

@@ -1198,6 +1198,194 @@ describe('a loop whose first beat has a grace note, re-planned at its wrap (#547
   });
 });
 
+describe('a tempo change after a loop change that came too late (#547)', () => {
+  /** Bar 2's downbeat (tick 3840, sounding at 2.1 s) has a 16th grace: handed out from 1.975 s. */
+  const graced = (): Score =>
+    sixteenths(4, (index) =>
+      index === 16 ? { grace: [{ duration: 16, before: true, notes: [note(1, 3)] }] } : {},
+    );
+  const barRange = (song: Score, first: number, last: number) => {
+    const start = song.masterBars[first];
+    const end = song.masterBars[last];
+    if (!start || !end) throw new Error('no bar');
+    return { startBar: start.id, endBar: end.id };
+  };
+  const beatOf = (sink: RecordingSink) =>
+    sink.heard().notes.filter((n) => n.masterBarIndex === 1 && n.beatIndex === 0);
+  const noDoubles = (sink: RecordingSink) => {
+    const whens = sink.heard().notes.map((n) => n.when.toFixed(6));
+    expect(new Set(whens).size).toBe(whens.length);
+  };
+  const rowsOf = (r: Rig) =>
+    byWhen(r.sink.heard().notes).map((n) => [n.when, n.masterBarIndex, n.beatIndex]);
+  const replans = (r: Rig) => r.sink.cuts.filter((entry) => entry.kind === 'replan');
+  /** The 90 % tempo: a 120 BPM bar lasts 2 / 0.9 s. */
+  const SLOW_BAR = BAR / 0.9;
+  const WRAP = LATENCY + BAR;
+
+  async function run(
+    loop: [number, number] | undefined,
+    loopTo: (song: Score) => ReturnType<typeof barRange> | undefined,
+    tempoAt: number,
+    replan = true,
+    fromWrap = false,
+  ) {
+    const song = graced();
+    const r = rig(song, 30, { replan });
+    if (loop) r.transport.setLoop(barRange(song, loop[0], loop[1]));
+    r.transport.play();
+    await drive(r.context, {
+      tickers: [r.scheduler],
+      actions: [
+        {
+          at: 1.94,
+          run: () => {
+            r.transport.setLoop(loopTo(song));
+          },
+        },
+        {
+          at: tempoAt,
+          run: () => {
+            r.transport.setTempo('percent', 90, fromWrap ? { fromWrap } : undefined);
+          },
+        },
+      ],
+    });
+    return r;
+  }
+
+  // The speed trainer's take-back after a loop change that came too late (part C): the cut from
+  // the last handed-out wrap passes through the same standing rule as any other.
+  it.each([
+    ['cleared', () => undefined],
+    ['lengthened', (song: Score) => barRange(song, 0, 1)],
+  ] as const)(
+    '%s too late, then a fromWrap take-back: the beat is heard once and the new pace starts at the standing wrap',
+    async (_, to) => {
+      const r = await run([0, 0], to, 1.98, true, true);
+      const plain = await run([0, 0], to, 1.98);
+      expect(rowsOf(r)).toEqual(rowsOf(plain));
+      const cuts = replans(r);
+      expect(cuts).toHaveLength(1);
+      expect(cuts[0]?.when).toBeCloseTo(WRAP, 6);
+      const beat = beatOf(r.sink);
+      expect(beat[0]?.when).toBeCloseTo(WRAP + SLOW_BAR, 4);
+      // Everything before the wrap keeps the 100 % grid; from it on the 90 % one.
+      for (const n of r.sink.heard().notes.filter((entry) => entry.when < WRAP - 1e-6)) {
+        expect((n.when - LATENCY) / SIXTEENTH).toBeCloseTo(n.beatIndex, 4);
+      }
+      const second = byWhen(r.sink.heard().notes).filter((n) => n.when >= WRAP - 1e-6);
+      expect(second[1]?.when).toBeCloseTo(WRAP + SIXTEENTH / 0.9, 4);
+      noDoubles(r.sink);
+    },
+  );
+
+  // A loop set or shortened too late hands out its jump back at the cursor of that change: a cut
+  // from the wrap would rewind under it. `afterStanding` moves it to the jump, so the take-back is
+  // heard from the jump (about 0.3 s after the wrap) rather than from the wrap, and nothing is lost
+  // or doubled. Were it dropped, the pace would change at the cursor, as with replan: false.
+  it.each([
+    ['set', undefined],
+    ['shortened', [0, 1] as [number, number]],
+  ] as const)(
+    '%s too late, then a fromWrap take-back: lossless, the new pace after the jump back',
+    async (_, loop) => {
+      const to = (song: Score) => barRange(song, 0, 0);
+      const r = await run(loop, to, 1.98, true, true);
+      const off = await run(loop, to, 1.98, false);
+      const plain = await run(loop, to, 1.98);
+      expect(beatOf(r.sink)).toHaveLength(1);
+      expect(beatOf(r.sink)[0]?.when).toBeCloseTo(WRAP, 6);
+      noDoubles(r.sink);
+      // The cut from the wrap would rewind under the jump back, so it moves to the jump: the new
+      // pace starts there, as for a plain tempo change, and nothing before it is touched.
+      const jump = byWhen(off.sink.heard().notes).find(
+        (n) => n.when > WRAP && n.masterBarIndex === 0,
+      )?.when;
+      const cuts = replans(r);
+      expect(cuts).toHaveLength(1);
+      expect(cuts[0]?.when).toBeCloseTo(jump ?? 0, 6);
+      expect(rowsOf(r)).toEqual(rowsOf(plain));
+    },
+  );
+
+  it('cleared too late, then a tempo change: the beat is heard once, from the standing wrap', async () => {
+    const r = await run([0, 0], () => undefined, 1.98);
+    const cuts = replans(r);
+    expect(cuts).toHaveLength(1);
+    // The cut is the wrap, not the grace start (2.033 s of the old grid).
+    expect(cuts[0]?.when).toBeCloseTo(WRAP, 6);
+    const beat = beatOf(r.sink);
+    expect(beat).toHaveLength(1);
+    expect(beat[0]?.when).toBeCloseTo(WRAP + SLOW_BAR, 4);
+    expect(beat[0]?.due).toBeCloseTo(WRAP + SLOW_BAR - SIXTEENTH / 0.9, 4);
+    // Bar 1 again from the wrap on the 90 % grid; everything before it on the 100 % grid.
+    const second = byWhen(r.sink.heard().notes).filter((n) => n.when >= WRAP - 1e-6);
+    expect(second[0]?.masterBarIndex).toBe(0);
+    expect(second[1]?.when).toBeCloseTo(WRAP + SIXTEENTH / 0.9, 4);
+    for (const n of r.sink.heard().notes.filter((entry) => entry.when < WRAP - 1e-6)) {
+      expect(n.masterBarIndex).toBe(0);
+      expect((n.when - LATENCY) / SIXTEENTH).toBeCloseTo(n.beatIndex, 4);
+    }
+    expect(r.loops.map((e) => e.pass)).toEqual([1]);
+    noDoubles(r.sink);
+  });
+
+  it('lengthened too late, then a tempo change: the beat is heard once per pass', async () => {
+    const r = await run([0, 0], (song) => barRange(song, 0, 1), 1.98);
+    const cuts = replans(r);
+    expect(cuts).toHaveLength(1);
+    expect(cuts[0]?.when).toBeCloseTo(WRAP, 6);
+    const beat = beatOf(r.sink);
+    // Bar 2 is first heard after the pass of bar 1 the wrap handed out, then once per pass of the
+    // lengthened loop; the first pass of bars 1-2 comes at 90 %.
+    expect(beat.slice(0, 2).map((n) => n.when)).toEqual([
+      expect.closeTo(WRAP + SLOW_BAR, 4),
+      expect.closeTo(WRAP + 3 * (SLOW_BAR / 1), 3),
+    ]);
+    expect(r.loops.map((e) => e.pass).slice(0, 2)).toEqual([1, 2]);
+    noDoubles(r.sink);
+  });
+
+  // The too-late set or shorten already handed out the jump back at the cursor of that change.
+  // The kept beat sounds once at 2.1 s, and the tempo applies from that jump at the earliest: the
+  // cut is the jump's own start, never before it, so nothing is lost, doubled or sounded beside it.
+  it.each([
+    ['set', undefined],
+    ['shortened', [0, 1] as [number, number]],
+  ] as const)(
+    '%s too late, then a tempo change: from the jump back, not before it',
+    async (_, loop) => {
+      const to = (song: Score) => barRange(song, 0, 0);
+      const r = await run(loop, to, 1.98);
+      const same = await run(loop, to, 1.98, false);
+      const jump = byWhen(same.sink.heard().notes).find(
+        (n) => n.when > WRAP && n.masterBarIndex === 0,
+      )?.when;
+      expect(jump).toBeGreaterThan(2.1);
+      // At most one cut, and only at the jump: the cut is not before the standing decision.
+      for (const cut of replans(r)) expect(cut.when).toBeCloseTo(jump ?? 0, 6);
+      const upTo = (rig2: Rig) =>
+        rowsOf(rig2).filter((row) => (row[0] as number) < (jump ?? 0) + 1e-6);
+      expect(upTo(r)).toEqual(upTo(same));
+      expect(beatOf(r.sink)).toHaveLength(1);
+      expect(beatOf(r.sink)[0]?.when).toBeCloseTo(WRAP, 6);
+      noDoubles(r.sink);
+    },
+  );
+
+  it('a tempo change after the standing end keeps its own cut', async () => {
+    const r = await run([0, 0], () => undefined, 2.06);
+    const cuts = replans(r);
+    expect(cuts).toHaveLength(1);
+    // Not moved to the wrap (2.1 s): it is the tempo's own cut, 50 ms plus a scheduler tick after 2.06 s.
+    expect(cuts[0]?.when).toBeGreaterThan(2.1 + 0.005);
+    expect(cuts[0]?.when).toBeLessThan(2.06 + 0.05 + 2 * TICK);
+    expect(beatOf(r.sink)).toHaveLength(1);
+    noDoubles(r.sink);
+  });
+});
+
 describe('a take-back from the handed-out wrap (#547, part C)', () => {
   const WRAP = LATENCY + BAR;
 
@@ -1259,6 +1447,9 @@ describe('a take-back from the handed-out wrap (#547, part C)', () => {
       ],
     });
     const before = byWhen(r.sink.heard().notes).filter((n) => n.when < WRAP - 1e-9);
+    // Every note of the ending pass, once.
+    expect(before).toHaveLength(16);
+    expect(new Set(before.map((n) => n.playbackTick)).size).toBe(16);
     for (const [i, n] of before.entries()) expect(n.when).toBeCloseTo(oldGrid(i), 6);
     for (const [i, n] of after(r, WRAP, 16).entries()) {
       expect(n.when).toBeCloseTo(WRAP + (i * SIXTEENTH) / 2, 6);
@@ -1281,6 +1472,9 @@ describe('a take-back from the handed-out wrap (#547, part C)', () => {
       ],
     });
     const before = byWhen(r.sink.heard().notes).filter((n) => n.when < WRAP - 1e-9);
+    // Every note of the ending pass, once.
+    expect(before).toHaveLength(16);
+    expect(new Set(before.map((n) => n.playbackTick)).size).toBe(16);
     for (const [i, n] of before.entries()) expect(n.when).toBeCloseTo(oldGrid(i), 6);
     for (const [i, n] of after(r, WRAP, 16).entries()) {
       expect(n.when).toBeCloseTo(WRAP + i * SIXTEENTH * 2, 6);
@@ -1453,9 +1647,20 @@ describe('a take-back from the handed-out wrap (#547, part C)', () => {
     const before = byWhen(r.sink.heard().notes).filter(
       (n) => n.when > at && n.when < (replans(r)[0]?.when ?? 0) - 1e-9,
     );
+    // Every pass between the first wrap ahead and the cut keeps its 16 notes, once, at 800 %.
+    const cutAt = replans(r)[0]?.when ?? 0;
+    const kept = byWhen(r.sink.heard().notes).filter(
+      (n) => n.when >= (ahead[0] ?? 0) - 1e-6 && n.when < cutAt - 1e-6,
+    );
+    expect(kept).toHaveLength(16 * (ahead.length - 1));
+    expect(new Set(kept.map((n) => n.when.toFixed(6))).size).toBe(kept.length);
     for (let i = 1; i < before.length; i++) {
       expect((before[i]?.when ?? 0) - (before[i - 1]?.when ?? 0)).toBeCloseTo(SIXTEENTH / 8, 6);
     }
+    // From the cut on the notes are at 400 %.
+    const rest = after(r, cutAt, 16);
+    expect(rest).toHaveLength(16);
+    for (const [i, n] of rest.entries()) expect(n.when).toBeCloseTo(cutAt + (i * SIXTEENTH) / 4, 6);
   });
 
   it('inside a loop handler it applies at the wrap, as without it', async () => {
