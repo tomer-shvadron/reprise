@@ -19,8 +19,9 @@ import type { Anchor, Pace, Run, Segment } from './scheduler';
 import {
   REPLAN_MARGIN,
   REPLAN_THROTTLE,
+  afterStanding,
   clicksFrom,
-  loopCut,
+  loopDecision,
   paceCut,
   piecesAfter,
   samePace,
@@ -370,7 +371,7 @@ export function createTransport(options: TransportOptions): Transport {
     replanPending = false;
     const d0 = now + REPLAN_MARGIN;
     const pieces = piecesAfter(timeline, segments, run.cursorTick, d0);
-    let loopChange = loopCut(
+    const decision = loopDecision(
       timeline,
       segments,
       pieces,
@@ -379,16 +380,20 @@ export function createTransport(options: TransportOptions): Transport {
       d0,
       run.cursorTick,
     );
+    let loopChange = decision.cut;
     // The cursor may have passed the grace start of a graced beat at a loop end: cut back to it.
     loopChange ??= windowChange(timeline, segments, run.loop, loop, run.cursorTick, d0);
     const paceChange = paceCut(timeline, segments, pieces, pace);
     // On a tie the loop's cut wins: it rewinds to the old loop end, not to the wrap's first tick.
-    const cut: Cut | undefined =
+    const chosen: Cut | undefined =
       loopChange && paceChange
         ? paceChange.time < loopChange.time
           ? paceChange
           : loopChange
         : (loopChange ?? paceChange);
+    // A too-late loop change left decisions standing: a cut before their end would rewind under
+    // the new loop and lose or double what they handed out, so it moves to their end or is dropped.
+    const cut = afterStanding(timeline, segments, chosen, decision.standsUntil, run.cursorTick);
     const rearm = loopRearm;
     loopRearm = false;
     if (!cut) {

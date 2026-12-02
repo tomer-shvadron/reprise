@@ -32,9 +32,9 @@ animation frame -> currentTime -> position event
   the window would be control latency, so a control that changes what is already handed out
   **re-plans** it (#547), and the window and its stall protection stay:
 
-  | Waits for the window                         | Within 50 ms (a re-plan)                                                                                                                                                             | Takes effect at once                                                                                                           |
-  | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
-  | The speed trainer's `loop` event (see below) | Tempo; loop on, off or range; metronome on; the standalone click's settings (BPM, beats per bar, accents, subdivision). About 150 ms while a slider is dragged (the 100 ms throttle) | Play, pause, stop, seek; mute, solo, volume and pan; metronome off; master volume; an edit or sound change (a cut and restart) |
+  | Waits for the window                         | Within 50 ms (a re-plan)                                                                                                                                                                                                                                                                                                                                                           | Takes effect at once                                                                                                           |
+  | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+  | The speed trainer's `loop` event (see below) | Tempo; loop on, off or range; metronome on; the standalone click's settings (BPM, beats per bar, accents, subdivision). About 150 ms while a slider is dragged (the 100 ms throttle). A tempo change shortly after a too-late loop change is heard from the standing wrap, at most one grace lead plus 50 ms late, or from the jump back or the cursor for a loop set or shortened | Play, pause, stop, seek; mute, solo, volume and pan; metronome off; master volume; an edit or sound change (a cut and restart) |
 
   **A re-plan** (`src/transport.ts`, pure parts in `src/replan.ts`): the transport keeps one
   `Segment` per anchor, the run's state over each stretch of what is handed out. A control picks a
@@ -56,13 +56,15 @@ animation frame -> currentTime -> position event
   applied at the cursor, and the graced beat after the loop can be lost (cleared, lengthened) or
   sound over the wrap (set, shortened); (b) a loop change inside the 100 ms throttle of the last
   re-plan is applied at the cursor first, so its trailing re-plan sees the new loop as already in
-  effect and the same loss or doubling of such a beat can happen; (c) a loop cleared or lengthened
-  too late (after the crossing is handed out, within 50 ms plus the grace lead of the wrap),
-  followed within about 0.1 s by a re-plan that cuts before that crossing (typically a tempo
-  change): the too-late change already set the run to the new loop, so the cut takes the wrap back
-  and re-advances under the new loop, and a graced beat right after the loop end is not sent
-  (cleared, lengthened) or sounds next to the moved wrap (set, shortened). This one is worse than
-  before #547, which played that beat a pass later; part B2 of #547 fixes it. The metronome coming
+  effect and the same loss or doubling of such a beat can happen.
+  **A tempo change shortly after a too-late loop change** (after the crossing is handed out, within
+  50 ms plus the grace lead of the end), within about 0.1 s of it: the too-late change left a
+  decision standing (a wrap the new loop would not make, or a pass through the new end), and a
+  re-plan never cuts before one. `loopDecision` reports where the last such decision ends and
+  `afterStanding` moves the cut there: the tempo is heard from the standing wrap's start, at most
+  one grace lead plus 50 ms late (a loop cleared or lengthened), or from the jump back or the
+  cursor (a loop set or shortened, the same as with no re-plan), and the graced beat is heard
+  once. The metronome coming
   on cancels
   nothing and adds the missing clicks. The transport calls
   `sink.cancelFrom(D)` and `metronome.cancelClicksFrom(D)` (the count-in is never touched),
