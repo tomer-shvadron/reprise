@@ -82,7 +82,7 @@ with `format` (what was asked) and `detected` (what the bytes are).
 
 **Size limit.** `MAX_FILE_BYTES` (`src/limits.ts`) is 256 MiB, the one number the gp and gpx
 readers' caps on a declared inflated size are derived from; the largest real file known is about
-1.5 MB, and a file at the limit could not be shown within the 400 MB renderer budget anyway. `too-large` has three sources: the file
+1.5 MB, and a file at the limit could not be shown within the 200 MB renderer budget anyway. `too-large` has three sources: the file
 itself (checked before anything is read, no `cause`), a gp zip entry declaring more (`GpError`),
 and a gpx header declaring more (`GpxError`).
 
