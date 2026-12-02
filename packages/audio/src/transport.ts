@@ -47,7 +47,11 @@ export interface PositionEvent {
 export interface LoopEvent {
   /** Completed passes of the loop, from 1. */
   pass: number;
-  /** Context time of the wrap, up to the lookahead after the event fires. */
+  /**
+   * Context time of the wrap, up to the lookahead after the event fires. It is the time when the
+   * event fired: a later re-plan (a tempo or loop change) can move the wrap, so it can be out of
+   * date by then (#547).
+   */
   when: number;
 }
 
@@ -80,7 +84,16 @@ export interface Transport {
    * pedal, undone after its longest note, and never moves the song's.
    */
   previewBeat(trackId: Id, beatId: Id): void;
+  /**
+   * Heard within 50 ms (a re-plan). The re-plan can cross a wrap it hands out again for the first
+   * time, so the `loop` event can be delivered synchronously, before this call returns; a caller
+   * that mirrors the tempo writes it first. Inside a `loop` handler the tempo applies at the wrap.
+   */
   setTempo(mode: TempoMode, value: number): void;
+  /**
+   * Re-plans like `setTempo`: a `loop` event for a wrap the new loop brings into the handed-out
+   * window can be delivered synchronously, before this call returns.
+   */
   setLoop(range?: { startBar: Id; endBar: Id }): void;
   setCountIn(on: boolean): void;
   setMetronome(on: boolean, volume: number): void;

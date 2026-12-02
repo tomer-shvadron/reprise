@@ -115,7 +115,12 @@ export interface AudioEngine {
   pause(): void;
   stop(): void;
   seek(tick: number): void;
+  /**
+   * Heard within 50 ms (a re-plan, unless `replan` is off). The re-plan can emit `loop`
+   * synchronously, before this call returns, so a caller that mirrors the tempo writes it first.
+   */
   setTempo(mode: TempoMode, value: number): void;
+  /** As `setTempo`: a `loop` event can be emitted before the call returns. */
   setLoop(range?: { startBar: Id; endBar: Id }): void;
   setCountIn(on: boolean): void;
   setMetronome(on: boolean, volume: number): void;
@@ -1095,8 +1100,8 @@ export function createAudioEngine(options: AudioEngineOptions): AudioEngine {
     },
 
     setLoop(range) {
-      live?.transport.setLoop(range);
       loopBars = range;
+      live?.transport.setLoop(range);
     },
 
     setCountIn(on) {
