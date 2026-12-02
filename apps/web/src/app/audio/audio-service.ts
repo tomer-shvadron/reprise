@@ -619,6 +619,10 @@ export function createAudioService(options: AudioServiceOptions): AudioService {
     setLoop(range) {
       // Refused as the engine refuses it, before the setting is written: a loop that can never
       // play must not reach the listeners, even for the moment before the engine throws.
+      // `engineScore` is the document's score the engine is loading, which can run ahead of the
+      // timeline its transport still holds while packs resolve. So this can pass where the
+      // transport then throws: listeners then see the range for a moment, and the final state is
+      // still right, because `applyLoop` and `resume.ts` set the previous loop back on the error.
       if (range && loaded && engineScore) loopRange(timelineOf(engineScore), range, 0);
       // The setting first, for the same reason as `setTempo`: a re-plan across a wrap can emit
       // `loop` inside the call, and the trainer must see the range changed.

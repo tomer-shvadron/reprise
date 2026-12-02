@@ -41,7 +41,13 @@ animation frame -> currentTime -> position event
   cut time `D`, never earlier than now plus `REPLAN_MARGIN` (50 ms), and the first moment its new
   plan differs from the handed-out one: a tempo change cuts at `D = now + 50 ms` (at the wrap, if a
   pace step is pending there); a loop change at the handed-out wrap the new loop would not make, or
-  at the new loop's end inside the window (`now + 50 ms` if the playhead is already past it); the
+  at the new loop's end inside the window (`now + 50 ms` if the playhead is already past it); a
+  loop-end cut is placed at the end less the largest before-beat grace lead of the beats landing
+  there, so such a beat (its grace and main notes) is cancelled or sent as one unit; when that is
+  earlier than `now + 50 ms` the grace cannot be taken back, so the crossing stands as handed out
+  and the change applies from the cursor: a cleared or lengthened loop plays that pass's start
+  again and the beat after it, a shortened one jumps back at the cursor, and nothing is lost or
+  sounded twice; the
   metronome coming on cancels nothing and adds the missing clicks. The transport calls
   `sink.cancelFrom(D)` and `metronome.cancelClicksFrom(D)` (the count-in is never touched),
   rewinds the run to its state at `D` and hands the whole window out again before the call
