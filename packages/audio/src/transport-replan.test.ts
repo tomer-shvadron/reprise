@@ -1280,10 +1280,11 @@ describe('a tempo change after a loop change that came too late (#547)', () => {
     },
   );
 
-  // A loop set or shortened too late hands out its jump back at the cursor of that change: a cut
-  // from the wrap would rewind under it. `afterStanding` moves it to the jump, so the take-back is
-  // heard from the jump (about 0.3 s after the wrap) rather than from the wrap, and nothing is lost
-  // or doubled. Were it dropped, the pace would change at the cursor, as with replan: false.
+  // In these two rigs no loop crossing is handed out when the take-back is called (with a loop set
+  // there is no loop yet; with one shortened the old loop's wrap is at 4.1 s, outside the window),
+  // and the jump back a too-late loop change hands out is not a wrap. So `fromWrap` falls back to a
+  // plain `setTempo`, and `afterStanding` moves that plain cut to the jump: the notes equal the
+  // plain run. Only the cleared and lengthened cases above put a `fromWrap` cut through it.
   it.each([
     ['set', undefined],
     ['shortened', [0, 1] as [number, number]],
@@ -1297,8 +1298,7 @@ describe('a tempo change after a loop change that came too late (#547)', () => {
       expect(beatOf(r.sink)).toHaveLength(1);
       expect(beatOf(r.sink)[0]?.when).toBeCloseTo(WRAP, 6);
       noDoubles(r.sink);
-      // The cut from the wrap would rewind under the jump back, so it moves to the jump: the new
-      // pace starts there, as for a plain tempo change, and nothing before it is touched.
+      // The plain cut moves to the jump back: the new pace starts there, nothing before it is touched.
       const jump = byWhen(off.sink.heard().notes).find(
         (n) => n.when > WRAP && n.masterBarIndex === 0,
       )?.when;
