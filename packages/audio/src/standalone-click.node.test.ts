@@ -338,33 +338,85 @@ describe('the standalone click re-plans on a setting change at the default look-
     }
   });
 
-  it('does nothing different without cancelClicksFrom', () => {
-    const clock = { currentTime: 0 };
-    const recording = new RecordingSink(clock);
-    const sink = {
-      click: (when: number, accent: boolean, sub?: boolean) => {
-        recording.click(when, accent, sub);
-      },
-      silence: (when: number) => {
-        recording.silence(when);
-      },
-      setVolume: (volume: number) => {
-        recording.setVolume(volume);
-      },
-    };
-    const scheduler = manualTicker();
-    const click = createStandaloneClick({
-      context: clock,
-      sink,
-      scheduler: scheduler.ticker,
-      startLatency: 0.1,
-    });
-    click.start(settings({ bpm: 120 }));
-    for (; clock.currentTime < 1 - 1e-9;) {
-      clock.currentTime += 0.025;
-      scheduler.fire();
+  /** Starts 30 bpm, nudges it to 40 and back, and returns every click heard. */
+  function backAndForth(options: { replan?: boolean }) {
+    const rig = setup(options);
+    rig.click.start(settings({ bpm: 30 }));
+    rig.run(0.5);
+    rig.click.update(settings({ bpm: 40 }));
+    rig.run(0.8);
+    rig.click.update(settings({ bpm: 30 }));
+    rig.run(6.2);
+    return rig.sink.heard().clicks.map((click) => click.when);
+  }
+
+  it('keeps the grid when the bpm is changed and changed back', () => {
+    // Without a re-plan the click at 2.1 s was already due on the old gap, and stays there.
+    const expected = [0.1, 2.1, 4.1, 6.1];
+    expect(backAndForth({ replan: false })).toEqual(
+      expected.map((when) => expect.closeTo(when, 9) as number),
+    );
+    expect(backAndForth({})).toEqual(expected.map((when) => expect.closeTo(when, 9) as number));
+  });
+
+  it('re-times again when a normal tempo is halved and restored before its re-timed click', () => {
+    const rig = setup({});
+    rig.click.start(settings({ bpm: 120 }));
+    rig.run(1);
+    rig.click.update(settings({ bpm: 60 }));
+    rig.run(1.12);
+    rig.click.update(settings({ bpm: 120 }));
+    rig.run(4);
+    const whens = rig.sink.heard().clicks.map((click) => click.when);
+    // 0.6 s is the last click kept; the 60 bpm gap after it (1.6 s) was taken back for 120 bpm.
+    const kept = whens.indexOf(whens.find((when) => Math.abs(when - 0.6) < 1e-9) ?? -1);
+    expect(kept).toBeGreaterThanOrEqual(0);
+    expect(whens[kept + 1]).toBeLessThan(1.3);
+    for (const [index, when] of whens.slice(kept + 1).entries()) {
+      if (index > 0) expect(when - (whens[kept + index] ?? 0)).toBeCloseTo(0.5, 9);
     }
-    click.update(settings({ bpm: 60 }));
-    expect(recording.cuts).toHaveLength(0);
+  });
+
+  it('does nothing different without cancelClicksFrom', () => {
+    const run = (plain: boolean) => {
+      const clock = { currentTime: 0 };
+      const recording = new RecordingSink(clock);
+      const sink = plain
+        ? {
+            click: (when: number, accent: boolean, sub?: boolean) => {
+              recording.click(when, accent, sub);
+            },
+            silence: (when: number) => {
+              recording.silence(when);
+            },
+            setVolume: (volume: number) => {
+              recording.setVolume(volume);
+            },
+          }
+        : recording;
+      const scheduler = manualTicker();
+      const click = createStandaloneClick({
+        context: clock,
+        sink,
+        scheduler: scheduler.ticker,
+        startLatency: 0.1,
+        ...(plain ? {} : { replan: false }),
+      });
+      click.start(settings({ bpm: 120 }));
+      const tick = (to: number) => {
+        while (clock.currentTime < to - 1e-9) {
+          clock.currentTime += 0.025;
+          scheduler.fire();
+        }
+      };
+      tick(1);
+      click.update(settings({ bpm: 60 }));
+      tick(4);
+      return recording.clicks.map((entry) => entry.when);
+    };
+    // The sink that cannot cancel plays as `replan: false` does: nothing re-sent, so nothing doubled.
+    const plain = run(true);
+    expect(plain).toEqual(run(false));
+    expect(new Set(plain).size).toBe(plain.length);
   });
 });

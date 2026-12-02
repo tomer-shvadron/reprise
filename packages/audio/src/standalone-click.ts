@@ -151,6 +151,8 @@ export function createStandaloneClick(options: StandaloneClickOptions): Standalo
     }
     if (kept && kept.bpm !== settings.bpm) {
       next = Math.max(kept.when + 60 / settings.bpm / kept.beat.subdivision, cut);
+      // The gap after `kept` is now at the new bpm: a later change back to the old one must re-time it.
+      kept.bpm = settings.bpm;
     }
     pump();
   }
@@ -228,6 +230,8 @@ export function createStandaloneClick(options: StandaloneClickOptions): Standalo
       }
       // The click at `next` is not out yet, so it can move; never into the past.
       if (retime && last !== undefined) {
+        const lastSent = sent[sent.length - 1];
+        if (lastSent) lastSent.bpm = updated.bpm;
         next = Math.max(
           last + 60 / updated.bpm / beat.subdivision,
           context.currentTime + RETIME_FLOOR,
