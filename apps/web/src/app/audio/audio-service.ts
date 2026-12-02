@@ -16,6 +16,7 @@ import {
   type PreviewNote,
   type PreviewOptions,
   type TempoMode,
+  type TempoOptions,
   type Ticker,
   type TrackParams,
 } from '@reprise/audio';
@@ -98,9 +99,10 @@ export interface AudioService {
   outputLatency(): number;
   /**
    * Writes `settings.tempo` first, then asks the engine, which can emit a `loop` event before it
-   * returns (a re-plan, #547): `loop` listeners see the new tempo.
+   * returns (a re-plan, #547): `loop` listeners see the new tempo. `{ fromWrap: true }` applies
+   * it from the last handed-out loop wrap (the speed trainer's take-back).
    */
-  setTempo(mode: TempoMode, value: number): void;
+  setTempo(mode: TempoMode, value: number, options?: TempoOptions): void;
   /** Writes `settings.loop` first, for the same reason as `setTempo`. */
   setLoop(range?: BarRange): void;
   setCountIn(on: boolean): void;
@@ -604,7 +606,7 @@ export function createAudioService(options: AudioServiceOptions): AudioService {
       return engine.outputLatency();
     },
 
-    setTempo(mode, value) {
+    setTempo(mode, value, options) {
       // Checked here, since the setting is written before the engine is asked (below).
       if (!Number.isFinite(value) || value <= 0) {
         throw new RangeError(`setTempo: value must be a positive number, got ${String(value)}`);
@@ -613,7 +615,7 @@ export function createAudioService(options: AudioServiceOptions): AudioService {
       // deliver a `loop` event before it returns (#547). Its listeners, the speed trainer's among
       // them, must already see the new tempo, so the trainer holds instead of judging a pass.
       setSettings({ tempo: { mode, value } });
-      engine.setTempo(mode, value);
+      engine.setTempo(mode, value, options);
     },
 
     setLoop(range) {

@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { createAppRegistry } from '@/app/app-registry';
 import { CommandSourceContext } from '@/app/use-command';
 import { mirrorAudio } from '@/test/mirror-audio';
-import { fourBars } from '@/test/position';
+import { fourBars, positionEventAt } from '@/test/position';
 import { renderWithServices } from '@/test/render';
 import { createTestServices } from '@/test/services';
 
@@ -124,6 +124,30 @@ describe('SpeedTrainerPanel', () => {
     expect(screen.getByText('Target reached')).toBeInTheDocument();
     expect(screen.getByRole('status')).toHaveTextContent('Done');
     expect(services.playback.getState().settings.tempo.value).toBe(100);
+  });
+
+  it('shows the next step when its wrap is heard, not when the loop event comes (#547)', async () => {
+    const { services, loop, commit, user } = await setup();
+    commit('Start', '100');
+    commit('Step', '10');
+    commit('Target', '120');
+    commit('Repetitions per step', '1');
+    await user.click(screen.getByRole('button', { name: 'Start' }));
+    const song = services.document.getState().score;
+    if (!song) throw new Error('no score');
+    const heardAt = (tick: number) => {
+      act(() => {
+        services.playback.setState({ position: positionEventAt(song, tick) });
+      });
+    };
+
+    heardAt(3000);
+    loop();
+    expect(screen.getByText('Step 1 of 3')).toBeInTheDocument();
+    expect(screen.getByTestId('speed-trainer-tempo')).toHaveTextContent('100 %');
+    heardAt(0);
+    expect(screen.getByText('Step 2 of 3')).toBeInTheDocument();
+    expect(screen.getByTestId('speed-trainer-tempo')).toHaveTextContent('110 %');
   });
 
   it('labels the main button by state, and holds and resets', async () => {

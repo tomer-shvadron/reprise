@@ -54,8 +54,11 @@ shared field is a `type:contract` issue for the lead.
   `setTempo` inside the handler applies exactly at the wrap (a tempo set outside it re-plans the handed-out window instead, #547); a React effect, microtask or timer runs after the next pass
   is already scheduled at the old tempo, and the change lands mid-bar. Always percent mode: bpm
   mode (fixed tempo) is not the trainer's, so Start leaves fixed tempo and announces "Fixed tempo off"; a ramp over a fixed BPM is not supported. The event fires
-  up to the lookahead plus one scheduler tick (0.525 s) before the wrap is heard, so the panel
-  shows the new step that much early (a step the user then undoes by marking the ending pass missed is taken back). The store notifies a nested change more than once, so the
+  up to the lookahead plus one scheduler tick (0.525 s) before the wrap is heard. The panel and
+  the chips show the run as heard: the step, percent, pass dots and progress change, and the step is
+  announced, when the position drops to the loop's start. The tempo setting, and with it the
+  transport bar's tempo field, changes at the event, up to 0.525 s earlier (left as is, #547): the
+  chip (heard) and the field (set) can disagree for that long at a step. The store notifies a nested change more than once, so the
   listener remembers the loop event it counted and ignores its own `setTempo`.
   `speed-trainer.browser.test.ts` measures it on the real engine.
 - **Recorded.** `practice.noteLoop(range)` at Start and `practice.recordStep(range, percent)` for
@@ -64,23 +67,41 @@ shared field is a `type:contract` issue for the lead.
   session and listens on `settings.tempo` for the tempo history.
 - **What ends or holds a run.** Held: Hold, or the user changing the tempo (slider, field, keys).
   Reset to idle: the loop changes or is cleared, another document opens, or Reset. Pause and stop
-  do not end it, and a part-played pass counts when it crosses the loop's end. A press of
-  "Missed pass" in the 0.525 s between the event and the audible wrap (#542) still belongs to the
-  pass that is ending: the store keeps the judged pass until the position, which is read from the
-  audio clock, drops to the loop's start, and a press in between judges it again as missed (the step
-  is taken back; since #547 that is no longer audible when the missed pass repeats at the ending
-  pass's pace (`onMiss: 'repeat'`, or step 0): `markMissed` sets the tempo outside the loop handler,
-  so the engine's re-plan cuts at the wrap and the next pass starts at the old tempo from its first
-  note. With `onMiss: 'stepDown'` the target differs from the ending pass's pace, so the re-plan cuts
-  50 ms ahead and the last up to 0.5 s of the ending pass is slowed (a take-back that cuts at the
-  handed-out wrap is part C). A press in the last 50 ms
-  before the wrap re-plans 50 ms into the next pass, a drift of under 3 ms at a 5 percent step). The position is `context.currentTime`, not
-  compensated for the output latency, so a press within that latency after the wrap still counts
-  for the new pass. A pause between the event and the wrap drops the verdict and restores the
-  tempo: the resumed run fires its own event and judges the pass once. The step's record in the practice session and the `done` state wait for the wrap
-  as well; the panel's step does not yet, and still shows the new step up to 0.525 s early (the
-  panel showing the step at the heard wrap is a later change of #547). With no audible position
-  there is nothing to wait for and a pass is judged at its event.
+  do not end it, and a part-played pass counts when it crosses the loop's end.
+- **The run as heard (#547).** `stepIndex`, `reps` and `missed` are what the panel shows. A pass's
+  verdict is kept pending from its loop event and published when the store sees the position, read
+  from the audio clock, drop to the loop's start (the wrap heard, or a seek). The run the engine
+  plays is the pending verdict while there is one; there is no second copy. The step's record in
+  the practice session and the `done` state wait for the wrap too. With no audible position a pass
+  is judged and shown at its event; a window hidden mid-run keeps its last position, so each
+  verdict is then published one event late (accepted: nobody sees it, and the next visible drop
+  catches up).
+- **A press of "Missed pass" in the 0.525 s between the event and the wrap (#542)** belongs to the
+  pass that is ending. `markMissed` judges it again as missed and takes the step back with
+  `setTempo('percent', p, { fromWrap: true })`: the engine cuts at the wrap it has handed out, so
+  the ending pass finishes at its own pace and the next pass starts at the taken-back tempo from its
+  first note, for `repeat` and `stepDown` alike. A press in the last 50 ms before the wrap, or just
+  after it before the next frame, re-plans 50 ms into the next pass instead (a drift of a few ms).
+  The take-back's verdict waits for the wrap like any other; a second press in the same window
+  changes nothing. A pause before the wrap drops the verdict, restores the ending pass's tempo and
+  keeps the press, so the resumed run judges that pass once, as missed. The position is
+  `context.currentTime`, not compensated for the output latency, so a press within that latency
+  after the wrap still counts for the new pass.
+
+What the panel and the chip show at each moment of a pass:
+
+| Moment                                                    | Panel and chip                                                   | Announcement                                                                                                                 | Tempo field                          |
+| --------------------------------------------------------- | ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ |
+| Start                                                     | Step 1, start percent, pass 1, no dots                           | "Speed trainer: N percent"                                                                                                   | The start percent                    |
+| A press outside the window                                | Unchanged (`missed` is not drawn)                                | "Pass marked missed"                                                                                                         | Unchanged                            |
+| The `loop` event (up to 0.525 s before the wrap is heard) | Unchanged: still the ending pass                                 | None                                                                                                                         | The new percent, if a step was taken |
+| A press while pending (take-back)                         | Unchanged                                                        | "Pass marked missed"                                                                                                         | The taken-back percent               |
+| The wrap heard                                            | The verdict: new step, percent, dots, progress, or "Done"        | The new percent if it changed, or "target reached"                                                                           | Unchanged                            |
+| The heard wrap after a take-back                          | `repeat`: same step, dots cleared. `stepDown`: one step down     | `stepDown` only: the lower percent                                                                                           | Unchanged                            |
+| Pause while pending                                       | Unchanged, `missed` set if a press came first                    | None                                                                                                                         | Back to the ending pass's percent    |
+| Held                                                      | "Held" at once; a pending verdict is still published at its wrap | "Speed trainer held..." at the hold; a step published while held is not announced, and a pause leaves the user's tempo alone | The user's tempo                     |
+| No position                                               | The verdict at the event                                         | At the event                                                                                                                 | At the event                         |
+
 - The run lives in the store, outside React, so closing the panel does not stop it. The panel gets
   its buttons from the registry through `useCommand`, as the shell provides a command source around
   the right panel.
