@@ -208,12 +208,26 @@ export function windowChange(
   return loopEndCut(timeline, segments, segments.length - 1, end, d0);
 }
 
+/** Where a loop decision a too-late change left standing ends: a segment's start, or the cursor. */
+export type StandsUntil = number | 'cursor';
+
+export interface LoopDecision {
+  cut: Cut | undefined;
+  /**
+   * The end of the last stretch before `cut` (or all of them, with no cut) where the handed-out
+   * plan differs from the loop but cannot be taken back: the index of the segment that starts
+   * where it ends, or `'cursor'` when it runs to the cursor. Undefined when nothing stands.
+   */
+  standsUntil: StandsUntil | undefined;
+}
+
 /**
  * The earliest point after `d0` where `loop` (undefined: no loop) would play differently from what
  * is handed out: a handed-out wrap it would not make there, or its end inside the stretch.
- * `finishedAt` is the time a finished run's end is handed out for, if it is.
+ * `finishedAt` is the time a finished run's end is handed out for, if it is. Also reports where
+ * the decisions it had to leave standing (too late to take back) end, for `afterStanding`.
  */
-export function loopCut(
+export function loopDecision(
   timeline: Timeline,
   segments: readonly Segment[],
   pieces: readonly Piece[],
@@ -221,8 +235,14 @@ export function loopCut(
   finishedAt: number | undefined,
   d0: number,
   cursorTick: number,
-): Cut | undefined {
+): LoopDecision {
   const active = loop && loop.endTick - loop.startTick > EPSILON ? loop : undefined;
+  let standsUntil: StandsUntil | undefined;
+  const stand = (index: number): void => {
+    const until: StandsUntil = index + 1 < segments.length ? index + 1 : 'cursor';
+    if (standsUntil === 'cursor' || until === 'cursor') standsUntil = 'cursor';
+    else standsUntil = Math.max(standsUntil ?? until, until);
+  };
   for (const piece of pieces) {
     const segment = segments[piece.index];
     if (!segment) continue;
@@ -231,12 +251,14 @@ export function loopCut(
         // Already at or past the new end: playback jumps back at the cut, unless a beat's grace
         // is already sounding there: it would sound on top of the new pass, so the jump waits.
         const jump = cutAtTime(timeline, segments, piece.from);
-        if (graceStart(timeline, jump.tick) === undefined) return jump;
+        if (graceStart(timeline, jump.tick) === undefined) return { cut: jump, standsUntil };
+        stand(piece.index);
         continue;
       }
       if (active.endTick < piece.endTick - EPSILON) {
         const end = loopEndCut(timeline, segments, piece.index, active.endTick, d0);
-        if (end) return end;
+        if (end) return { cut: end, standsUntil };
+        stand(piece.index);
         continue;
       }
     }
@@ -249,17 +271,55 @@ export function loopCut(
       // Cut at the old loop's end, not the wrap's first tick: a new plan may not wrap there.
       if (!same) {
         const end = loopEndCut(timeline, segments, piece.index, piece.endTick, d0);
-        if (end) return end;
+        if (end) return { cut: end, standsUntil };
+        stand(piece.index);
       }
     }
   }
   if (active && finishedAt !== undefined && finishedAt >= d0) {
     const last = segments.length - 1;
     if (Math.abs(active.endTick - cursorTick) < EPSILON) {
-      return cutAtTick(timeline, segments, last, cursorTick);
+      return { cut: cutAtTick(timeline, segments, last, cursorTick), standsUntil };
     }
   }
-  return undefined;
+  return { cut: undefined, standsUntil };
+}
+
+export function loopCut(
+  timeline: Timeline,
+  segments: readonly Segment[],
+  pieces: readonly Piece[],
+  loop: TickRange | undefined,
+  finishedAt: number | undefined,
+  d0: number,
+  cursorTick: number,
+): Cut | undefined {
+  return loopDecision(timeline, segments, pieces, loop, finishedAt, d0, cursorTick).cut;
+}
+
+/**
+ * A cut that falls before the end of a loop decision a too-late change left standing would rewind
+ * under the new loop and lose, double or misplace the beats that decision handed out. It moves to
+ * that end instead (the standing wrap's start for a cleared or lengthened loop), and is dropped
+ * when the stretch runs to the cursor (a loop set or shortened): the change then applies at the
+ * cursor, as with `replan: false`. A cut at or after the end, or with nothing standing, is kept.
+ */
+export function afterStanding(
+  timeline: Timeline,
+  segments: readonly Segment[],
+  cut: Cut | undefined,
+  standsUntil: StandsUntil | undefined,
+  cursorTick: number,
+): Cut | undefined {
+  if (!cut || standsUntil === undefined) return cut;
+  if (standsUntil === 'cursor') {
+    const last = segments[segments.length - 1];
+    if (!last) return cut;
+    return cut.time < timeAtTick(timeline, last.anchor, cursorTick) - EPSILON ? undefined : cut;
+  }
+  const next = segments[standsUntil];
+  if (!next || cut.time >= next.anchor.time - EPSILON) return cut;
+  return cutAtTick(timeline, segments, standsUntil, next.anchor.tick);
 }
 
 export interface FilledClick {
