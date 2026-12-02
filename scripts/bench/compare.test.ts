@@ -3,7 +3,7 @@ import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { CI_FACTOR, type ResolvedBudget } from './budgets.ts';
+import { CI_FACTOR, loadBudgets, type ResolvedBudget } from './budgets.ts';
 import {
   MIN_DELTA_SHARE,
   MIN_PAIRED_ROUNDS,
@@ -183,12 +183,47 @@ describe('per-row floors', () => {
 });
 
 describe('the per-row floors', () => {
-  it('lowers the continuous rhythm row to 0.5 ms on CI and leaves every other row on the share', () => {
-    const metric = 'Re-layout after a rhythm edit, continuous';
-    expect(Object.keys(FLOOR_SHARES)).toEqual([metric]);
-    expect(floorShare(metric) * 16 * CI_FACTOR).toBeCloseTo(0.5);
+  const ciMs = (metric: string, budget: number): number => floorShare(metric) * budget * CI_FACTOR;
+
+  it('pins the tightened rows at the floor they had and raises three after false failures', () => {
+    expect(Object.keys(FLOOR_SHARES)).toHaveLength(7);
+    expect(ciMs('Re-layout after a rhythm edit, continuous', 7)).toBeCloseTo(0.5);
+    expect(ciMs('Re-layout after a segment-break-moving edit, continuous', 8)).toBeCloseTo(2.7);
+    expect(ciMs('Song insights note table, long score, cold', 9)).toBeCloseTo(2.7);
+    expect(floorShare('Renderer heap after opening the long score') * 200).toBeCloseTo(20);
+    expect(ciMs('Rhythm key over a two-bar range (apply + re-layout), continuous', 12)).toBeCloseTo(
+      4.5,
+    );
+    expect(ciMs('Note entry keystroke (apply + re-layout), continuous', 8)).toBeCloseTo(3.0);
+    expect(ciMs('Hit test, 1 000 points, long score', 20)).toBeCloseTo(4.5);
+  });
+
+  it('leaves every other row on the share', () => {
     expect(floorShare('Re-layout after a single-note edit')).toBe(MIN_DELTA_SHARE);
     expect(floorShare('Full layout, cold')).toBe(MIN_DELTA_SHARE);
+    expect(floorShare('Song insights analysis, long score')).toBe(MIN_DELTA_SHARE);
+  });
+
+  it('names rows that exist in the roadmap table', () => {
+    const { budgets } = loadBudgets(ROADMAP, {});
+    for (const metric of Object.keys(FLOOR_SHARES)) {
+      expect(
+        budgets.some((budget) => budget.metric === metric),
+        `FLOOR_SHARES names "${metric}", which is not a roadmap budget row`,
+      ).toBe(true);
+    }
+  });
+
+  it('assumes the budgets the roadmap table now holds', () => {
+    const { budgets } = loadBudgets(ROADMAP, {});
+    const value = (metric: string) => budgets.find((budget) => budget.metric === metric)?.value;
+    expect(value('Re-layout after a rhythm edit, continuous')).toBe(7);
+    expect(value('Re-layout after a segment-break-moving edit, continuous')).toBe(8);
+    expect(value('Song insights note table, long score, cold')).toBe(9);
+    expect(value('Renderer heap after opening the long score')).toBe(200);
+    expect(value('Rhythm key over a two-bar range (apply + re-layout), continuous')).toBe(12);
+    expect(value('Note entry keystroke (apply + re-layout), continuous')).toBe(8);
+    expect(value('Hit test, 1 000 points, long score')).toBe(20);
   });
 });
 

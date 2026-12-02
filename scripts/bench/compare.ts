@@ -9,10 +9,23 @@ import { CI_FACTOR, type BudgetUnit, type ResolvedBudget } from './budgets.ts';
 export const TOLERANCE = 1.2;
 /** The smallest delta that fails a row, as a share of its threshold, so a sub-ms wobble never does. */
 export const MIN_DELTA_SHARE = 0.05;
-/** Per-metric overrides of `MIN_DELTA_SHARE`. */
+/** A floor given in ms on CI, as the share of a threshold that is `budget` ms times the CI factor. */
+const ciFloor = (floorMs: number, budget: number): number => floorMs / (budget * CI_FACTOR);
+
+/**
+ * Per-metric overrides of `MIN_DELTA_SHARE`; the roadmap's Budgets note says where each comes from.
+ * Writing them as a floor beside a budget keeps a tightened budget from shrinking its floor.
+ */
 export const FLOOR_SHARES: Readonly<Record<string, number>> = {
-  // 0.5 ms on CI: max(0.5 ms, 1.5 × the largest unchanged delta, 0.1 ms over ten runs), #146.
-  'Re-layout after a rhythm edit, continuous': 0.5 / (16 * CI_FACTOR),
+  // Kept at the floor they had before WP-103 (#314) tightened their budgets.
+  'Re-layout after a rhythm edit, continuous': ciFloor(0.5, 7), // #146
+  'Re-layout after a segment-break-moving edit, continuous': ciFloor(2.7, 8),
+  'Song insights note table, long score, cold': ciFloor(2.7, 9),
+  'Renderer heap after opening the long score': 20 / 200, // MB, never scaled
+  // Raised by the rule after a false failure: 1.5 × the largest unchanged delta, up to 0.5 ms.
+  'Rhythm key over a two-bar range (apply + re-layout), continuous': ciFloor(4.5, 12),
+  'Note entry keystroke (apply + re-layout), continuous': ciFloor(3.0, 8),
+  'Hit test, 1 000 points, long score': ciFloor(4.5, 20),
 };
 
 export function floorShare(
