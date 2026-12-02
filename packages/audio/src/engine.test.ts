@@ -3,6 +3,7 @@ import {
   applyCommand,
   createTrack,
   PPQ,
+  setBeatEffect,
   setNote,
   setTrackProperties,
 } from '@reprise/model';
@@ -11,6 +12,7 @@ import { beatOf, note, score } from '@reprise/model/testing';
 import type { BeatSpec } from '@reprise/model/testing';
 import { describe, expect, it, vi } from 'vitest';
 
+import { reverbSendOf } from './effects/presets';
 import { createAudioEngine, debugAudioEngine } from './engine';
 import type {
   AudioEngine,
@@ -25,7 +27,9 @@ import { SCHEDULER_LOOKAHEAD } from './ticker';
 import { channelVolumeToGain } from './sampler/sampler';
 import { GM_BUDGET_BYTES } from './samples/managed-sample-source';
 import { Sf2Soundfont } from './sf2/soundfont';
+import { Voice } from './sampler/voice';
 import { loadGeneralUser } from './test/harness';
+import { GUITAR_SELECTION, syntheticGuitarPack } from './testing/synthetic-guitar-pack';
 import { syntheticSfzPack } from './testing/synthetic-pack';
 import { rms as signalRms, signalOf } from './test/signal';
 
@@ -1403,7 +1407,12 @@ describe('Beat.mix reverb and chorus', () => {
     const { sampler } = live();
     const strip = sampler.strip(id);
     if (!strip) throw new Error('no strip');
-    const spies = [vi.spyOn(sampler, 'setChannelSends'), vi.spyOn(strip, 'setChannelSends')];
+    const spies = [
+      vi.spyOn(sampler, 'setChannelSends'),
+      vi.spyOn(strip, 'setChannelSends'),
+      vi.spyOn(sampler, 'cancelChannelSends'),
+      vi.spyOn(strip, 'cancelChannelSends'),
+    ];
     expect(strip.chain?.active).toEqual(['modulation']);
     expect(strip.reverbSend).toBeDefined();
     let loops = 0;
@@ -1462,6 +1471,56 @@ describe('Beat.mix reverb and chorus', () => {
           engine.play();
         },
       },
+      // Edits that reset a lane the file would drive, on a song whose beats change no send (#547).
+      {
+        at: 4,
+        run: () => {
+          engine.setStageBypass(id, 'reverb', true);
+          engine.setStageBypass(id, 'modulation', true);
+        },
+      },
+      {
+        at: 4.3,
+        run: () => {
+          engine.setStageBypass(id, 'reverb', false);
+          engine.setStageBypass(id, 'modulation', false);
+        },
+      },
+      {
+        at: 4.6,
+        run: () => {
+          void engine.load(
+            applyCommand(
+              song,
+              setTrackProperties({ trackId: id }, { channel: { reverb: 80, chorus: 20 } }),
+            ).score,
+            GM,
+          );
+        },
+      },
+      {
+        at: 5,
+        run: () => {
+          engine.setChannelEffects(false);
+        },
+      },
+      {
+        at: 5.3,
+        run: () => {
+          engine.setChannelEffects(true);
+          void engine.load(
+            applyCommand(song, setTrackProperties({ trackId: id }, { sound: { preset: 'clean' } }))
+              .score,
+            GM,
+          );
+        },
+      },
+      {
+        at: 5.6,
+        run: () => {
+          void engine.load(song, GM);
+        },
+      },
       {
         // The first wrap is at about 3.2 + START + 4 s, its `loop` event a look-ahead before.
         at: 9,
@@ -1475,6 +1534,627 @@ describe('Beat.mix reverb and chorus', () => {
     expect(strip.chain?.active).toEqual(['modulation']);
     expect(strip.reverbSend).toBeDefined();
     engine.dispose();
+  });
+
+  describe('an edit that resets a lane the file drives (#547, part B2)', () => {
+    type Mix = NonNullable<BeatSpec['mix']>;
+    interface Part {
+      reverb?: number;
+      chorus?: number;
+      preset?: string;
+      /** The mix on the first beat of each bar, by bar index. */
+      mixes?: Record<number, Mix>;
+    }
+
+    // Reverb and chorus 100 in effect from bar 1 (2 s), 20 from bar 2 (4 s): at 3.7 s after the
+    // start, the bar-2 change is handed out, and the bar-1 one has landed.
+    const IN_EFFECT: Mix = { reverb: { value: 100 }, chorus: { value: 100 } };
+    const AHEAD: Mix = { reverb: { value: 20 }, chorus: { value: 20 } };
+    const FILE = { 1: IN_EFFECT, 2: AHEAD };
+    const EDIT = barStart(1) + 1.7;
+
+    function fileSong(parts: readonly Part[], bars = 4): Score {
+      const { channel } = createTrack('fretted');
+      let builder = score().tempo(120);
+      for (const spec of parts) {
+        builder = builder.track('guitar', {
+          program: 25,
+          channel: { ...channel, reverb: spec.reverb ?? 0, chorus: spec.chorus ?? 0 },
+          ...(spec.preset && { sound: { preset: spec.preset } }),
+        });
+        for (let bar = 0; bar < bars; bar++) {
+          builder = builder.bar();
+          for (let beat = 0; beat < 4; beat++) {
+            const mix = beat === 0 ? spec.mixes?.[bar] : undefined;
+            builder = builder.beat('4', [note(1, 3)], mix ? { mix } : {});
+          }
+        }
+      }
+      return builder.build();
+    }
+
+    const withChannel = (song: Score, channel: { reverb?: number; chorus?: number }) =>
+      applyCommand(song, setTrackProperties({ trackId: trackOf(song) }, { channel })).score;
+
+    async function session(song: Score, seconds = 6, options: Partial<AudioEngineOptions> = {}) {
+      const ctx = await setup({ seconds, engine: options });
+      await ctx.engine.load(song, GM);
+      ctx.engine.unlock();
+      const { sampler } = ctx.live();
+      const send = (id = trackOf(song)) => sampler.strip(id)?.reverbSend?.gain.value;
+      const sends = vi.spyOn(sampler, 'setChannelSends');
+      const cancels = vi.spyOn(sampler, 'cancelChannelSends');
+      return { ...ctx, send, sends, cancels };
+    }
+
+    const level = (value: number) => reverbSendOf(value);
+
+    it('puts the reverb send back after a bypass brought back: the change in effect, then the one ahead', async () => {
+      const song = fileSong([{ reverb: 40, mixes: FILE }]);
+      const id = trackOf(song);
+      const { engine, render, send } = await session(song);
+      engine.play();
+      const seen: (number | undefined)[] = [];
+      await render([
+        {
+          at: EDIT,
+          run: () => {
+            engine.setStageBypass(id, 'reverb', true);
+          },
+        },
+        {
+          at: EDIT + 0.1,
+          run: () => {
+            engine.setStageBypass(id, 'reverb', false);
+          },
+        },
+        {
+          at: EDIT + 0.25,
+          run: () => {
+            seen.push(send());
+          },
+        },
+        {
+          at: barStart(2) + 0.3,
+          run: () => {
+            seen.push(send());
+          },
+        },
+      ]);
+      expect(seen[0]).toBeCloseTo(level(100), 3);
+      expect(seen[1]).toBeCloseTo(level(20), 3);
+      engine.dispose();
+    });
+
+    it('puts the chorus back after a bypass brought back: the change in effect, then the one ahead', async () => {
+      const song = fileSong([{ chorus: 40, mixes: FILE }]);
+      const id = trackOf(song);
+      const { engine, render, sends } = await session(song);
+      engine.play();
+      let from = 0;
+      await render([
+        {
+          at: EDIT,
+          run: () => {
+            from = sends.mock.calls.length;
+            engine.setStageBypass(id, 'modulation', true);
+          },
+        },
+        {
+          at: EDIT + 0.1,
+          run: () => {
+            engine.setStageBypass(id, 'modulation', false);
+          },
+        },
+      ]);
+      const made = sends.mock.calls.slice(from).filter(([, parts]) => 'chorus' in parts);
+      expect(made.map(([, parts, timing]) => [parts.chorus, timing?.at !== undefined])).toEqual([
+        [100, false],
+        [20, true],
+      ]);
+      expect(made[1]?.[2]?.at).toBeCloseTo(barStart(2), 1);
+      engine.dispose();
+    });
+
+    it('puts the send back when a preset is removed', async () => {
+      const song = fileSong([{ reverb: 40, preset: 'clean', mixes: FILE }]);
+      const id = trackOf(song);
+      const { engine, render, send } = await session(song);
+      engine.play();
+      const seen: (number | undefined)[] = [];
+      const removed = applyCommand(song, setTrackProperties({ trackId: id }, { sound: {} })).score;
+      await render([
+        {
+          at: EDIT,
+          run: () => {
+            void engine.load(removed, GM);
+          },
+        },
+        {
+          at: EDIT + 0.25,
+          run: () => {
+            seen.push(send());
+          },
+        },
+        {
+          at: barStart(2) + 0.3,
+          run: () => {
+            seen.push(send());
+          },
+        },
+      ]);
+      expect(seen[0]).toBeCloseTo(level(100), 3);
+      expect(seen[1]).toBeCloseTo(level(20), 3);
+      engine.dispose();
+    });
+
+    it("puts back an allTracks change of another track when this track's ownership moves", async () => {
+      const everyone = (value: number): Mix => ({ reverb: { value, allTracks: true } });
+      const song = fileSong([
+        { reverb: 40, preset: 'clean' },
+        { mixes: { 1: everyone(100), 2: everyone(20) } },
+      ]);
+      const id = trackOf(song);
+      const { engine, render, send } = await session(song);
+      engine.play();
+      const seen: (number | undefined)[] = [];
+      const removed = applyCommand(song, setTrackProperties({ trackId: id }, { sound: {} })).score;
+      await render([
+        {
+          at: EDIT,
+          run: () => {
+            void engine.load(removed, GM);
+          },
+        },
+        {
+          at: EDIT + 0.25,
+          run: () => {
+            seen.push(send(id));
+          },
+        },
+        {
+          at: barStart(2) + 0.3,
+          run: () => {
+            seen.push(send(id));
+          },
+        },
+      ]);
+      expect(seen[0]).toBeCloseTo(level(100), 3);
+      expect(seen[1]).toBeCloseTo(level(20), 3);
+      engine.dispose();
+    });
+
+    it('leaves the restart to restore a part when an edit adds an allTracks change (guard)', async () => {
+      const song = fileSong([{ reverb: 40 }, {}]);
+      const [a, b] = song.tracks;
+      const beat = b?.bars[1]?.voices[0]?.beats[0];
+      if (!a || !beat) throw new Error('no beat');
+      const edited = applyCommand(
+        song,
+        setBeatEffect({ beatId: beat.id }, { mix: { reverb: { value: 100, allTracks: true } } }),
+      ).score;
+      const { engine, render, send, cancels, live } = await session(song);
+      const load = vi.spyOn(live().transport, 'load');
+      engine.play();
+      let seen: number | undefined;
+      await render([
+        {
+          at: EDIT,
+          run: () => {
+            void engine.load(edited, GM);
+          },
+        },
+        {
+          at: EDIT + 0.4,
+          run: () => {
+            seen = send(a.id);
+          },
+        },
+      ]);
+      expect(load).toHaveBeenCalled();
+      expect(cancels).not.toHaveBeenCalled();
+      expect(seen).toBeCloseTo(level(100), 3);
+      engine.dispose();
+    });
+
+    it('keeps the change in effect over an edited channel level, and lands the one ahead', async () => {
+      const song = fileSong([{ reverb: 40, mixes: FILE }]);
+      const { engine, render, send } = await session(song);
+      engine.play();
+      const seen: (number | undefined)[] = [];
+      await render([
+        {
+          at: EDIT,
+          run: () => {
+            void engine.load(withChannel(song, { reverb: 60 }), GM);
+          },
+        },
+        {
+          at: EDIT + 0.2,
+          run: () => {
+            seen.push(send());
+          },
+        },
+        {
+          at: barStart(2) + 0.3,
+          run: () => {
+            seen.push(send());
+          },
+        },
+      ]);
+      expect(seen[0]).toBeCloseTo(level(100), 3);
+      expect(seen[1]).toBeCloseTo(level(20), 3);
+      engine.dispose();
+    });
+
+    it('restores across a wrap in the window: the baseline and the replay, then the pass', async () => {
+      // Loop on bars 1 and 2, which playback starts at: bar 0 sets the reverb to 60 (before the
+      // loop), bar 2 to 100, so the run's first pass wraps at the end of bar 2 (4 s in).
+      const song = fileSong(
+        [{ reverb: 40, mixes: { 0: { reverb: { value: 60 } }, 2: { reverb: { value: 100 } } } }],
+        3,
+      );
+      const id = trackOf(song);
+      const [, first, second] = song.masterBars;
+      if (!first || !second) throw new Error('bars expected');
+      const { engine, render, send } = await session(song, 10);
+      engine.setLoop({ startBar: first.id, endBar: second.id });
+      engine.play();
+      const wrap = barStart(2);
+      const seen: (number | undefined)[] = [];
+      await render([
+        {
+          at: wrap - 0.6,
+          run: () => {
+            engine.setStageBypass(id, 'reverb', true);
+          },
+        },
+        {
+          at: wrap - 0.45,
+          run: () => {
+            engine.setStageBypass(id, 'reverb', false);
+          },
+        },
+        {
+          at: wrap - 0.25,
+          run: () => {
+            seen.push(send());
+          },
+        },
+        {
+          at: wrap + 0.3,
+          run: () => {
+            seen.push(send());
+          },
+        },
+        {
+          at: wrap + 2.3,
+          run: () => {
+            seen.push(send());
+          },
+        },
+      ]);
+      expect(seen[0]).toBeCloseTo(level(100), 3);
+      expect(seen[1]).toBeCloseTo(level(60), 3);
+      expect(seen[2]).toBeCloseTo(level(100), 3);
+      engine.dispose();
+    });
+
+    it('gives its final value to a reverb ramp running when the bypass comes back, as a seek does', async () => {
+      const song = fileSong([
+        { reverb: 40, mixes: { 1: { reverb: { value: 100, duration: 4 } }, 2: AHEAD } },
+      ]);
+      const id = trackOf(song);
+      const { engine, render, send } = await session(song);
+      engine.play();
+      let seen: number | undefined;
+      await render([
+        {
+          at: EDIT - 0.3,
+          run: () => {
+            engine.setStageBypass(id, 'reverb', true);
+          },
+        },
+        {
+          at: EDIT - 0.15,
+          run: () => {
+            engine.setStageBypass(id, 'reverb', false);
+          },
+        },
+        {
+          at: EDIT + 0.05,
+          run: () => {
+            seen = send();
+          },
+        },
+      ]);
+      // The ramp (4 quarters from 2 s) was still running at 3.55 s.
+      expect(seen).toBeCloseTo(level(100), 3);
+      engine.dispose();
+    });
+
+    it('is not applied with replan: false, and leaves the lane as the edit set it', async () => {
+      const song = fileSong([{ reverb: 40, mixes: FILE }]);
+      const id = trackOf(song);
+      const { engine, render, send, cancels } = await session(song, 6, { replan: false });
+      engine.play();
+      const seen: (number | undefined)[] = [];
+      await render([
+        {
+          at: EDIT,
+          run: () => {
+            engine.setStageBypass(id, 'reverb', true);
+          },
+        },
+        {
+          at: EDIT + 0.1,
+          run: () => {
+            engine.setStageBypass(id, 'reverb', false);
+          },
+        },
+        {
+          at: EDIT + 0.25,
+          run: () => {
+            seen.push(send());
+          },
+        },
+        {
+          at: barStart(2) + 0.3,
+          run: () => {
+            seen.push(send());
+          },
+        },
+      ]);
+      expect(cancels).not.toHaveBeenCalled();
+      expect(seen[0]).toBeCloseTo(level(40), 3);
+      expect(seen[1]).toBeCloseTo(level(40), 3);
+      engine.dispose();
+    });
+
+    it('touches no note: a legato pair and a round robin play as in a run without the edit', async () => {
+      const { channel } = createTrack('fretted');
+      const pack = syntheticGuitarPack({ selection: true });
+      const build = () => {
+        let builder = score()
+          .tempo(120)
+          .track('guitar', {
+            program: 25,
+            channel: { ...channel, reverb: 40 },
+          })
+          .bar();
+        for (let beat = 0; beat < 4; beat++) {
+          builder = builder.beat('4', [beat === 2 ? note(1, 5, { hammerPull: true }) : note(1, 3)]);
+        }
+        for (let bar = 1; bar < 4; bar++) {
+          builder = builder.bar();
+          for (let beat = 0; beat < 4; beat++) {
+            builder = builder.beat(
+              '4',
+              [beat === 2 ? note(1, 5, { hammerPull: true }) : note(1, 3)],
+              beat === 0 && bar === 2 ? { mix: { reverb: { value: 100 } } } : {},
+            );
+          }
+        }
+        // The round-robin key is the pack track's open string, one note per beat.
+        builder = builder.track('guitar', { program: 25, tuning: [GUITAR_SELECTION.sequence.key] });
+        for (let bar = 0; bar < 4; bar++) {
+          builder = builder.bar();
+          for (let beat = 0; beat < 4; beat++) builder = builder.beat('4', [note(1, 0)]);
+        }
+        return builder.build();
+      };
+      const song = build();
+      const [gm, packed] = song.tracks;
+      if (!gm || !packed) throw new Error('two tracks expected');
+      const gmId = gm.id;
+      const options: LoadOptions = {
+        tier: 'hq',
+        packs: [
+          {
+            trackId: packed.id,
+            pack: { id: 'guitarpack01', files: pack.files },
+            entries: pack.entries,
+          },
+        ],
+      };
+      async function play(edit: boolean) {
+        const ctx = await setup({ seconds: 8 });
+        await ctx.engine.load(song, options);
+        ctx.engine.unlock();
+        const { sampler } = ctx.live();
+        const calls: [string, unknown, unknown][] = [];
+        const record = (name: 'noteOn' | 'noteOff' | 'allNotesOff' | 'cancelFrom') => {
+          const original: (...args: never[]) => unknown = sampler[name].bind(sampler);
+          vi.spyOn(sampler, name).mockImplementation(((...args: never[]) => {
+            const [first, second]: unknown[] = args;
+            calls.push([
+              name,
+              typeof first === 'object' ? undefined : first,
+              typeof second === 'object' && second !== null && 'instrument' in second
+                ? { ...second, instrument: undefined }
+                : second,
+            ]);
+            return original(...args);
+          }) as never);
+        };
+        for (const name of ['noteOn', 'noteOff', 'allNotesOff', 'cancelFrom'] as const) {
+          record(name);
+        }
+        // What each note's voices are told: the legato hold and every release time.
+        for (const name of ['release', 'holdFrom', 'kill', 'cancel'] as const) {
+          // eslint-disable-next-line @typescript-eslint/unbound-method -- called with the voice as `this` below
+          const original = Voice.prototype[name] as (this: Voice, ...args: unknown[]) => void;
+          vi.spyOn(Voice.prototype, name).mockImplementation(function (
+            this: Voice,
+            ...args: never[]
+          ) {
+            calls.push([`voice.${name}`, undefined, args]);
+            original.apply(this, args);
+          });
+        }
+        ctx.engine.play();
+        let from = Infinity;
+        await ctx.render(
+          edit
+            ? [
+                {
+                  at: EDIT,
+                  run: () => {
+                    from = calls.length;
+                    ctx.engine.setStageBypass(gmId, 'reverb', true);
+                  },
+                },
+                {
+                  at: EDIT + 0.1,
+                  run: () => {
+                    ctx.engine.setStageBypass(gmId, 'reverb', false);
+                  },
+                },
+              ]
+            : [],
+        );
+        const after = calls.slice(from).map(([name]) => name);
+        ctx.engine.dispose();
+        vi.restoreAllMocks();
+        return { calls, after };
+      }
+      const reference = await play(false);
+      const edited = await play(true);
+      expect(edited.calls.length).toBeGreaterThan(20);
+      expect(edited.calls.filter(([name]) => name === 'noteOn').length).toBeGreaterThan(20);
+      expect(JSON.stringify(edited.calls)).toContain('"select"');
+      expect(JSON.stringify(edited.calls)).toContain('voice.release');
+      expect(edited.calls).toEqual(reference.calls);
+      // Nothing was cut or silenced after the edit.
+      const kinds = edited.after;
+      expect(kinds).toContain('noteOn');
+      expect(kinds).not.toContain('cancelFrom');
+      expect(kinds).not.toContain('allNotesOff');
+    });
+  });
+});
+
+describe('a channel volume or pan edit during playback (#547, part B2)', () => {
+  const EDIT = START + 3.7;
+  const gain = (volume: number) => channelVolumeToGain(volume);
+  const barStart = (bar: number) => START + bar * 2;
+
+  /** One track of quarters; `changes` is the mixer change on the first beat of each bar. */
+  function withChanges(changes: Record<number, NonNullable<BeatSpec['mix']>>): Score {
+    return quarters(4, {
+      beat: (bar, beat) => (beat === 0 && changes[bar] ? { mix: changes[bar] } : {}),
+    });
+  }
+
+  async function edited(
+    song: Score,
+    channel: { volume?: number; pan?: number },
+    read: (strip: { gain: number; pan: number }) => void,
+  ) {
+    const id = trackOf(song);
+    const { engine, render, live } = await setup({ seconds: 6 });
+    await engine.load(song, GM);
+    engine.unlock();
+    engine.play();
+    await render([
+      {
+        at: EDIT,
+        run: () => {
+          void engine.load(
+            applyCommand(song, setTrackProperties({ trackId: id }, { channel })).score,
+            GM,
+          );
+        },
+      },
+      {
+        at: EDIT + 0.1,
+        run: () => {
+          const strip = live().sampler.strip(id);
+          if (strip) read(strip);
+        },
+      },
+    ]);
+    engine.dispose();
+  }
+
+  it('keeps a volume change in effect over a pan edit, and moves the pan', async () => {
+    const song = withChanges({ 1: { volume: { value: 20 } } });
+    let seen = { gain: -1, pan: -9 };
+    await edited(song, { pan: 100 }, (strip) => {
+      seen = { gain: strip.gain, pan: strip.pan };
+    });
+    expect(seen.gain).toBeCloseTo(gain(20), 6);
+    expect(seen.pan).toBeCloseTo((100 - 64) / 63, 6);
+  });
+
+  it('keeps a volume change in effect over a volume edit', async () => {
+    const song = withChanges({ 1: { volume: { value: 20 } } });
+    let seen = -1;
+    await edited(song, { volume: 50 }, (strip) => {
+      seen = strip.gain;
+    });
+    expect(seen).toBeCloseTo(gain(20), 6);
+  });
+
+  it('keeps a pan change in effect over a volume edit, and moves the volume', async () => {
+    const song = withChanges({ 1: { pan: { value: 10 } } });
+    let seen = { gain: -1, pan: -9 };
+    await edited(song, { volume: 50 }, (strip) => {
+      seen = { gain: strip.gain, pan: strip.pan };
+    });
+    expect(seen.pan).toBeCloseTo((10 - 64) / 63, 6);
+    expect(seen.gain).toBeCloseTo(gain(50), 6);
+  });
+
+  it('hears an edit at once when the file has changed neither before the playhead', async () => {
+    // The change is in bar 3, past the 0.5 s look-ahead of the edit.
+    const song = withChanges({ 2: { volume: { value: 20 }, pan: { value: 10 } } });
+    let seen = { gain: -1, pan: -9 };
+    await edited(song, { volume: 50, pan: 100 }, (strip) => {
+      seen = { gain: strip.gain, pan: strip.pan };
+    });
+    expect(seen.gain).toBeCloseTo(gain(50), 6);
+    expect(seen.pan).toBeCloseTo((100 - 64) / 63, 6);
+  });
+
+  it('lands a volume change handed out ahead at its time after the edit', async () => {
+    const song = withChanges({ 1: { volume: { value: 20 } }, 2: { volume: { value: 120 } } });
+    const id = trackOf(song);
+    const play = async (edit: boolean) => {
+      const { engine, render } = await setup({ seconds: 6 });
+      await engine.load(song, GM);
+      engine.play();
+      const buffer = await render(
+        edit
+          ? [
+              {
+                at: EDIT,
+                run: () => {
+                  void engine.load(
+                    applyCommand(
+                      song,
+                      setTrackProperties({ trackId: id }, { channel: { volume: 50 } }),
+                    ).score,
+                    GM,
+                  );
+                },
+              },
+            ]
+          : [],
+      );
+      engine.dispose();
+      return buffer;
+    };
+    const reference = await play(false);
+    const withEdit = await play(true);
+    const after = (buffer: AudioBuffer) => rms(buffer, barStart(2) + 0.02, barStart(2) + 0.3);
+    const before = (buffer: AudioBuffer) => rms(buffer, EDIT + 0.2, barStart(2) - 0.02);
+    expect(after(reference)).toBeGreaterThan(1e-4);
+    expect(after(withEdit) / after(reference)).toBeGreaterThan(0.9);
+    expect(after(withEdit) / after(reference)).toBeLessThan(1.1);
+    // And the level in effect before it is the beat's, not the edited one.
+    expect(before(withEdit) / before(reference)).toBeGreaterThan(0.9);
+    expect(before(withEdit) / before(reference)).toBeLessThan(1.1);
   });
 });
 
