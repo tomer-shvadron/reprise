@@ -402,10 +402,13 @@ export class EffectsChain {
    * out ahead is kept only while the file drove the mix before and still does, whatever the edit
    * does to the starting level (it becomes the new baseline and the change lands on top); when
    * ownership moves either way, or the file never drove the part, what was handed out is cancelled.
+   * Returns whether the mix lane was put at a starting level here while the file drives it (a
+   * level moved, ownership moved, or a lane built), so the caller can put back what the beats give.
    */
-  apply(spec: EffectSpec, immediate = false, drivenMix = false): void {
+  apply(spec: EffectSpec, immediate = false, drivenMix = false): boolean {
     const lane = this.#modulation.mix;
     const level = spec.modulation?.mix;
+    let reset = false;
     if (lane && level !== undefined) {
       const ownership = drivenMix !== this.#drivenMix;
       if (ownership || level !== this.#startMix) {
@@ -417,11 +420,15 @@ export class EffectsChain {
           lane.cancelAfter(this.#context.currentTime);
           lane.set(level);
         }
+        reset = true;
       }
     }
     this.#startMix = level;
     this.#drivenMix = drivenMix;
     for (const { apply } of this.#stages) apply(spec, this.#context, this.#impulses, immediate);
+    // A lane built just now starts at the spec's level, with nothing handed out on it.
+    if (level !== undefined && this.#modulation.mix !== lane) reset = true;
+    return drivenMix && level !== undefined && reset;
   }
 
   /**

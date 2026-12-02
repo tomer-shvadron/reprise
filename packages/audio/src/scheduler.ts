@@ -177,6 +177,15 @@ const DEFAULT_LATE_TOLERANCE = 0.05;
 const MAX_STEPS = 64;
 const CHANNEL_FIELDS = ['volume', 'pan', 'chorus', 'reverb', 'phaser', 'tremolo'] as const;
 
+/**
+ * The mixer changes before `tick`, in time order: what a run start replays (settled) to restore
+ * the state in effect there, and what `mixPlan` reads as the state at the playhead. One function,
+ * so the two cannot drift apart.
+ */
+export function settledMixesBefore(timeline: Timeline, tick: number): MixOnset[] {
+  return mixesInRange(timeline, 0, tick, { runStartTick: 0, limitTick: tick });
+}
+
 function withoutDuration<T extends { duration?: number }>(change: T): T {
   const copy = { ...change };
   delete copy.duration;
@@ -355,8 +364,7 @@ export function advance(timeline: Timeline, run: Run, window: Window): Advanced 
       // state in effect there before the first note sounds.
       const when = Math.max(timeAtTick(timeline, anchor, next.runStartTick), now);
       const secondsPerTick = secondsPerTickIn(next.runStartTick);
-      const before = { runStartTick: 0, limitTick: next.runStartTick };
-      for (const mix of mixesInRange(timeline, 0, next.runStartTick, before)) {
+      for (const mix of settledMixesBefore(timeline, next.runStartTick)) {
         mixes.push({ ...mix, mix: settled(mix.mix), when, secondsPerTick });
       }
       // The pedal too, even when off: a seek out of a passage must open the filter's wet path.

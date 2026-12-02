@@ -1,4 +1,4 @@
-import type { Id, Track } from '@reprise/model';
+import type { ChannelMixChange, Id, Track } from '@reprise/model';
 
 import type { MixSends } from './presets';
 
@@ -93,4 +93,9 @@ export function mixSendsOf(tracks: readonly Track[]): Map<Id, TrackMixSends> {
       },
     ]),
   );
+}
+
+/** Whether a beat's change on track `source` reaches track `id`: its own, or every track's. */
+export function changeReaches(change: ChannelMixChange, source: Id, id: Id): boolean {
+  return change.allTracks === true || source === id;
 }

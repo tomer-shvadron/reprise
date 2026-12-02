@@ -2,6 +2,8 @@ import { positionAtSeconds, secondsAtTick } from '@reprise/model';
 import type { Id, PlaybackPosition, Score } from '@reprise/model';
 
 import { ClickSynth } from './click-synth';
+import { mixPlan } from './mix-plan';
+import type { MixPlan } from './mix-plan';
 import {
   advance,
   hitEventOf,
@@ -101,6 +103,12 @@ export interface Transport {
   setMetronome(on: boolean, volume: number): void;
   /** 0 to 1; the level of the count-in clicks alone, whatever the metronome's. */
   setCountInVolume(volume: number): void;
+  /**
+   * The mixer changes of the running song around the playhead: those before it and those handed
+   * out after it (#547, part B2). `undefined` when nothing runs, or with `replan: false`, where
+   * the callers keep the behaviour they had.
+   */
+  mixPlan(): MixPlan | undefined;
   on<K extends keyof TransportEvents>(
     event: K,
     handler: (payload: TransportEvents[K]) => void,
@@ -649,6 +657,11 @@ export function createTransport(options: TransportOptions): Transport {
         throw new RangeError(`setCountInVolume: volume must be 0 to 1, got ${String(volume)}`);
       }
       countInSink.setVolume(volume);
+    },
+
+    mixPlan() {
+      if (!run || !timeline || !replanOn) return undefined;
+      return mixPlan(timeline, segments, run.cursorTick, context.currentTime);
     },
 
     on(event, handler) {

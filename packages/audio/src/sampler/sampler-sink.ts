@@ -16,6 +16,7 @@ import type { FilterSettings } from './voice';
 import { PREVIEW_LET_RING_SECONDS, PREVIEW_MIN_SECONDS } from '../sink';
 import type { HitEvent, InstrumentSink, MixEvent, NoteEvent, WahEvent } from '../sink';
 import type { RegionMap, RegionSelection } from './region-map';
+import { changeReaches } from '../effects/mix-sends';
 import type { MixSends } from '../effects/presets';
 import type { Instrument, Sampler, TrackParams, VoiceHandle } from './sampler';
 
@@ -452,9 +453,8 @@ export function createSamplerSink(
     ] as const) {
       if (!change) continue;
       const ramp = (change.duration ?? 0) * PPQ * secondsPerTick;
-      const ids = change.allTracks ? sampler.trackIds : [track.id];
-      for (const id of ids) {
-        if (options.channelSendsOf?.(id)?.[part]) {
+      for (const id of sampler.trackIds) {
+        if (changeReaches(change, track.id, id) && options.channelSendsOf?.(id)?.[part]) {
           sampler.setChannelSends(id, { [part]: change.value }, { at: when, ramp });
         }
       }
