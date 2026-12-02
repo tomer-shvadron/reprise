@@ -780,13 +780,14 @@ export function createAudioEngine(options: AudioEngineOptions): AudioEngine {
   }
 
   /**
-   * After an edit of a track on GM (its program, or leaving its pack): the edited instrument is set now, which drops every
-   * program change handed out ahead (a wrap's baseline reset computed from the old program, a
-   * beat's change of the file), so each is issued again in time order: the new program at every
-   * wrap handed out, then what the file sets at each later pass start (a wrap, a jump back) and at
-   * each beat ahead. The current run's start is not re-issued: during a count-in or just after a
-   * seek the run starts on the edited program. Nothing without a plan (`replan: false`): the edited instrument is set now and the changes ahead are
-   * gone, until the next wrap or the file's next change is handed out.
+   * After an edit of a track on GM (its program, or leaving its pack): the edited instrument is
+   * set now, which drops every program change handed out ahead (a wrap's baseline reset computed
+   * from the old program, a beat's change of the file), so each is issued again in time order: the
+   * new program at every wrap handed out, then what the file sets at each later pass start (a
+   * wrap, a jump back) and at each beat ahead. The current run's start is not re-issued: during a
+   * count-in or just after a seek the run starts on the edited program. Nothing without a plan
+   * (`replan: false`): the edited instrument is set now and the changes ahead are gone, until the
+   * next wrap or the file's next change is handed out.
    */
   function restoreProgram(track: Track, plan: MixPlan | undefined): void {
     if (!live) return;

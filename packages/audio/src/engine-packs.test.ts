@@ -566,7 +566,11 @@ describe('a track that leaves its pack in a timeline-neutral load (#564)', () =>
       setTrackProperties({ trackId: id }, { channel: { volume: 50 } }),
     ).score;
     await engine.load(edited, { tier: 'gm', packs: [] });
+    const { sampler, bank } = debugAudioEngine(engine);
+    const track = edited.tracks[0];
+    if (!track) throw new Error('a track expected');
     expect(isPack(live().sampler.instrumentAt(id, 5))).toBe(false);
+    expect(sampler?.instrumentAt(id, 5)).toBe(bank?.instrument(track, track.program));
     engine.dispose();
   });
 });
