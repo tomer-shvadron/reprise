@@ -21,6 +21,7 @@ import {
   REPLAN_THROTTLE,
   afterStanding,
   clicksFrom,
+  lastWrapFrom,
   loopDecision,
   paceCut,
   piecesAfter,
@@ -67,6 +68,17 @@ export interface TransportEvents {
 
 export type TempoMode = 'bpm' | 'percent';
 
+export interface TempoOptions {
+  /**
+   * Apply from the last loop wrap handed out, when it is at least `REPLAN_MARGIN` ahead: what is
+   * handed out before it keeps its time and pace, and the passes from it are re-planned at the new
+   * tempo. Without such a wrap (none handed out, or closer than 50 ms), with `replan: false`, a
+   * sink without `cancelFrom`, or inside a `loop` handler, this is a plain `setTempo`.
+   * It re-plans at once, past the throttle, and clears a pending trailing re-plan.
+   */
+  fromWrap?: boolean;
+}
+
 /** The sink-driven core of the engine: the timeline, the lookahead scheduler and the clock. */
 export interface Transport {
   /**
@@ -92,8 +104,10 @@ export interface Transport {
    * Heard within 50 ms (a re-plan). The re-plan can cross a wrap it hands out again for the first
    * time, so the `loop` event can be delivered synchronously, before this call returns; a caller
    * that mirrors the tempo writes it first. Inside a `loop` handler the tempo applies at the wrap.
+   * `{ fromWrap: true }` applies from the last handed-out wrap instead (see `TempoOptions`), at
+   * once and past the re-plan throttle.
    */
-  setTempo(mode: TempoMode, value: number): void;
+  setTempo(mode: TempoMode, value: number, options?: TempoOptions): void;
   /**
    * Re-plans like `setTempo`: a `loop` event for a wrap the new loop brings into the handed-out
    * window can be delivered synchronously, before this call returns.
@@ -363,9 +377,10 @@ export function createTransport(options: TransportOptions): Transport {
   /**
    * Re-plans from the first moment, at least `REPLAN_MARGIN` ahead, where the handed-out plan
    * differs from the one the current pace and loop give: cancels what is due from there, rewinds
-   * the run to its state there and hands the window out again before returning.
+   * the run to its state there and hands the window out again before returning. `paceFrom` raises
+   * only the starting point of the pace cut (a tempo change from a wrap); a loop cut keeps `d0`.
    */
-  function replan(): void {
+  function replan(paceFrom?: number): void {
     if (!run || !timeline) return;
     const now = context.currentTime;
     replanPending = false;
@@ -383,7 +398,11 @@ export function createTransport(options: TransportOptions): Transport {
     let loopChange = decision.cut;
     // The cursor may have passed the grace start of a graced beat at a loop end: cut back to it.
     loopChange ??= windowChange(timeline, segments, run.loop, loop, run.cursorTick, d0);
-    const paceChange = paceCut(timeline, segments, pieces, pace);
+    const pacePieces =
+      paceFrom === undefined
+        ? pieces
+        : piecesAfter(timeline, segments, run.cursorTick, Math.max(d0, paceFrom));
+    const paceChange = paceCut(timeline, segments, pacePieces, pace);
     // On a tie the loop's cut wins: it rewinds to the old loop end, not to the wrap's first tick.
     const chosen: Cut | undefined =
       loopChange && paceChange
@@ -596,14 +615,22 @@ export function createTransport(options: TransportOptions): Transport {
       place(requireTimeline('seek'), tick);
     },
 
-    setTempo(mode, value) {
+    setTempo(mode, value, options) {
       if (!Number.isFinite(value) || value <= 0) {
         throw new RangeError(`setTempo: value must be a positive number, got ${String(value)}`);
       }
       tempo = { mode, value };
       pace = paceFor();
       if (!run || !timeline) return;
-      if (!canReplan() || inLoopHandler) retimeAtCursor();
+      if (!canReplan() || inLoopHandler) {
+        retimeAtCursor();
+        return;
+      }
+      // Decided now, nothing stored: one cut per call, so the throttle does not apply.
+      const wrap = options?.fromWrap
+        ? lastWrapFrom(segments, context.currentTime + REPLAN_MARGIN)
+        : undefined;
+      if (wrap !== undefined) replan(wrap);
       else requestReplan(retimeAtCursor);
     },
 

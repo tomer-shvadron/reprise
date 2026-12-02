@@ -115,6 +115,19 @@ export function paceCut(
 }
 
 /**
+ * Context time of the last segment that opens at a loop crossing, if it is at or after `d0`: the
+ * last wrap handed out. A jump back is not a wrap, and a pace step at a wrap shares its time.
+ */
+export function lastWrapFrom(segments: readonly Segment[], d0: number): number | undefined {
+  for (let index = segments.length - 1; index >= 0; index -= 1) {
+    const segment = segments[index];
+    if (!segment?.wrap) continue;
+    return segment.anchor.time >= d0 ? segment.anchor.time : undefined;
+  }
+  return undefined;
+}
+
+/**
  * The earliest due tick of the beats that land at or after `tick` but whose before-beat grace
  * notes start before it: the beats a cut at `tick` would split, because the scheduler hands a
  * beat out by its due tick. Undefined when none does.

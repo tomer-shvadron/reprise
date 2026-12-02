@@ -39,7 +39,7 @@ import {
 } from './standalone-click';
 import type { ClickSettings, StandaloneClick } from './standalone-click';
 import { createTransport } from './transport';
-import type { TempoMode, Transport, TransportEvents, Unsubscribe } from './transport';
+import type { TempoMode, TempoOptions, Transport, TransportEvents, Unsubscribe } from './transport';
 
 export type { InstrumentId, MemoryReport } from './samples/types';
 export type {
@@ -47,6 +47,7 @@ export type {
   PlaybackState,
   PositionEvent,
   TempoMode,
+  TempoOptions,
   TransportEvents,
   Unsubscribe,
 } from './transport';
@@ -120,8 +121,9 @@ export interface AudioEngine {
   /**
    * Heard within 50 ms (a re-plan, unless `replan` is off). The re-plan can emit `loop`
    * synchronously, before this call returns, so a caller that mirrors the tempo writes it first.
+   * `{ fromWrap: true }` applies from the last handed-out wrap (see `TempoOptions`).
    */
-  setTempo(mode: TempoMode, value: number): void;
+  setTempo(mode: TempoMode, value: number, options?: TempoOptions): void;
   /** As `setTempo`: a `loop` event can be emitted before the call returns. */
   setLoop(range?: { startBar: Id; endBar: Id }): void;
   setCountIn(on: boolean): void;
@@ -1210,12 +1212,12 @@ export function createAudioEngine(options: AudioEngineOptions): AudioEngine {
       else live.transport.seek(tick);
     },
 
-    setTempo(mode, value) {
+    setTempo(mode, value, options) {
       if (!Number.isFinite(value) || value <= 0) {
         throw new RangeError(`setTempo: value must be a positive number, got ${String(value)}`);
       }
       tempo = { mode, value };
-      live?.transport.setTempo(mode, value);
+      live?.transport.setTempo(mode, value, options);
     },
 
     setLoop(range) {

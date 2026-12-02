@@ -640,6 +640,8 @@ Changed by #547, part B (2026-12-02), audio, additive, lead-approved: the transp
 
 Changed by #547, part B2 (2026-12-02), audio, additive, lead-approved: with re-planning on, an effects, volume or pan edit during playback keeps the file's beat changes in effect and ahead. `Transport.mixPlan()` returns the mixer changes before the playhead and those handed out after it (`undefined` when nothing runs or with `replan: false`); `Sampler.setEffects` returns the `MixSends` it reset to a starting level while the file drives them (it returned nothing before); `Sampler.cancelChannelSends(id, parts, when)` drops only the named send lanes' pending changes. The engine uses them to put a reset reverb send or chorus lane back (the value the beats before the playhead give, then each change handed out ahead), and a channel volume or pan edit sets only the parameter it moved (never the other), heard at once, and re-issues what is handed out ahead for it from the new value (`Sampler.cancelTrackParams(id, { volume?, pan? }, when)`, additive). No note, program or wah is touched. See the audio README, "Channel reverb and chorus".
 
+Changed by #547, part C (2026-12-02), audio, additive, lead-approved: `AudioEngine.setTempo` and `Transport.setTempo` take an optional third argument `{ fromWrap?: boolean }` (`TempoOptions`, exported): the tempo applies from the last loop wrap handed out when it is at least 50 ms ahead, keeping everything handed out before it; otherwise, and with `replan: false` or inside a `loop` handler, as without it. The speed trainer's take-back uses it, so a `stepDown` take-back is no longer audible; this supersedes the `stepDown` clause of the part B line.
+
 ### Platform (`apps/web/src/platform`)
 
 ```ts

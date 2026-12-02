@@ -33,6 +33,11 @@ export interface SpeedTrainerState {
   /** The written tempo at the loop's first tick; BPM settings are read against it. */
   referenceBpm: number | undefined;
   plan: RampPlan | undefined;
+  /**
+   * `stepIndex`, `reps` and `missed` are the run as heard: a pass's verdict is published, and its
+   * percent announced, when its wrap is heard, not when the engine hands the wrap out (up to 0.525 s
+   * earlier). The run the engine plays is the pending verdict while there is one.
+   */
   stepIndex: number;
   reps: number;
   missed: boolean;
@@ -94,8 +99,9 @@ export function createSpeedTrainer(services: SpeedTrainerServices) {
   let stopListening: (() => void) | undefined;
   // The pass the last loop event judged, until its wrap is heard: the event fires up to the
   // lookahead (0.5 s) before that, and a "Missed pass" press in between belongs to the pass that is
-  // still sounding. Its record and the `done` state wait with it; the tempo cannot (see onPlayback).
-  let pending: { before: RampRun; result: PassResult } | undefined;
+  // still sounding. Its published run, record and `done` state wait with it; the tempo cannot (see
+  // onPlayback). `pressed` is set once a take-back has replaced the verdict.
+  let pending: { before: RampRun; result: PassResult; pressed: boolean } | undefined;
   // The last audible position's seconds: the position is read from the audio clock, so a drop is
   // the wrap being heard (or a seek, which settles the pass as well).
   let lastSeconds: number | undefined;
@@ -110,11 +116,18 @@ export function createSpeedTrainer(services: SpeedTrainerServices) {
         applying -= 1;
       }
     };
-    const setTempo = (percent: number) => {
+    const setTempo = (percent: number, options?: { fromWrap: boolean }) => {
       applied = percent;
       quietly(() => {
-        audio.setTempo('percent', percent);
+        if (options) audio.setTempo('percent', percent, options);
+        else audio.setTempo('percent', percent);
       });
+    };
+    // The run the engine plays: the pending verdict's, else the published one (the heard run).
+    const current = (): RampRun => {
+      if (pending) return pending.result.run;
+      const { stepIndex, reps, missed } = get();
+      return { stepIndex, reps, missed };
     };
 
     // Back to idle, dropping the listeners. A finished run keeps them until a loop or document
@@ -127,10 +140,18 @@ export function createSpeedTrainer(services: SpeedTrainerServices) {
       if (settled.result.completed !== undefined && range) {
         practice.getState().recordStep(range, settled.result.completed);
       }
+      // The step is announced when it is heard, and only when it changed what the panel shows.
+      const { plan } = get();
+      const before = plan?.percents[get().stepIndex];
+      set(settled.result.run);
       if (settled.result.done) {
         set({ status: 'done' });
         announce('Speed trainer: target reached');
+        return;
       }
+      const heard = plan?.percents[settled.result.run.stepIndex];
+      // Not while held: the user's tempo is what plays then, and the percent said would be wrong.
+      if (heard !== undefined && heard !== before && get().status === 'running') say(heard);
     };
 
     const end = (message?: string) => {
@@ -162,18 +183,19 @@ export function createSpeedTrainer(services: SpeedTrainerServices) {
       // A pause between the event and the heard wrap: the resumed run crosses the loop end again and
       // fires its own event, so this verdict is dropped and the pass is judged once, by that one.
       if (pending && state.transport === 'paused') {
-        const { before, result } = pending;
+        const { before, pressed } = pending;
         pending = undefined;
-        set(before);
-        if (result.setPercent !== undefined) {
-          const back = plan.percents[before.stepIndex];
-          if (back !== undefined) setTempo(back);
-        }
+        // Nothing was published, so only a take-back's press is carried over.
+        if (pressed && !before.missed) set({ missed: true });
+        const back = plan.percents[before.stepIndex];
+        // A held run leaves the user's tempo alone.
+        if (status === 'running' && back !== undefined && back !== applied) setTempo(back);
       }
       const loop = state.lastLoop;
       const fresh = loop !== undefined && loop !== handled;
       if (fresh) handled = loop;
-      const { tempo } = state.settings;
+      // Read again: the pause above may have written the tempo back, which `state` predates.
+      const { tempo } = playback.getState().settings;
       if (
         status === 'running' &&
         applying === 0 &&
@@ -189,15 +211,12 @@ export function createSpeedTrainer(services: SpeedTrainerServices) {
       // The settled verdict may have ended the run (a wrap that was never heard, as in a hidden
       // window): nothing more is judged then.
       if (get().status !== 'running') return;
-      const before = { stepIndex: get().stepIndex, reps: get().reps, missed: get().missed };
+      const before = current();
       const result = onPass(before, plan, config);
-      set(result.run);
-      if (result.setPercent !== undefined) {
-        setTempo(result.setPercent);
-        say(result.setPercent);
-      }
+      // The tempo cannot wait for the wrap: the engine has handed the next pass out already.
+      if (result.setPercent !== undefined) setTempo(result.setPercent);
       // With no audible position there is no wrap to wait for.
-      pending = { before, result };
+      pending = { before, result, pressed: false };
       if (state.position === undefined) settle();
     };
 
@@ -272,11 +291,11 @@ export function createSpeedTrainer(services: SpeedTrainerServices) {
       },
 
       resume() {
-        const { status, plan, stepIndex } = get();
+        const { status, plan } = get();
         if (status !== 'held' || !plan) return;
         set({ status: 'running' });
-        // The user may have moved the tempo while it was held.
-        const percent = plan.percents[stepIndex];
+        // The user may have moved the tempo while it was held; the engine plays the pending step.
+        const percent = plan.percents[current().stepIndex];
         if (percent !== undefined) setTempo(percent);
         announce('Speed trainer resumed');
       },
@@ -297,18 +316,14 @@ export function createSpeedTrainer(services: SpeedTrainerServices) {
           announce('Pass marked missed');
           return;
         }
-        // The pass that ended at the last loop event is still sounding: judge it again as missed.
-        pending = undefined;
-        const redo = onPass({ ...judged.before, missed: true }, plan, config);
-        set(redo.run);
-        const target =
-          redo.setPercent ??
-          (judged.result.setPercent === undefined
-            ? undefined
-            : plan.percents[judged.before.stepIndex]);
-        if (target !== undefined) {
-          setTempo(target);
-          say(target);
+        // A second press in the same window is about the same pass.
+        if (!judged.pressed) {
+          // The pass that ended at the last loop event is still sounding: judge it again as missed.
+          // Pending is replaced first, so a loop event delivered inside the tempo call settles it.
+          const redo = onPass({ ...judged.before, missed: true }, plan, config);
+          pending = { before: judged.before, result: redo, pressed: true };
+          const target = plan.percents[redo.run.stepIndex];
+          if (target !== undefined && target !== applied) setTempo(target, { fromWrap: true });
         }
         announce('Pass marked missed');
       },
