@@ -23,7 +23,8 @@ Phase 1  Model core                    [S]
 Phase 2  Three lanes -> Player         [P:score] [P:audio] [P:formats]  then  [I] player checkpoint
 Phase 3  Four lanes -> Full feature    [P:formats] [P:app] [P:score] [P:audio]  then  [I] per checkpoint
 Phase 5  Owner picks                   [P:app] [P:score] [P:audio] [P:formats]  (before the release candidate)
-Phase 4  Release                       [S]  (after phase 5: WP-100, the rc, WP-103 on the rc, WP-104)
+Phase 4  Release                       [S]  (after phase 5: WP-100, WP-103, WP-104, then the v1.0.0 tag)
+Phase 6  After v1                      candidates only, no order
 ```
 
 | Phase | Plan file                          | Mode     | Exit condition                                                                                                           |
@@ -34,6 +35,7 @@ Phase 4  Release                       [S]  (after phase 5: WP-100, the rc, WP-1
 | 3     | `phase-3-lanes-to-full-feature.md` | parallel | **Library, trainer, editor and HQ sound checkpoints**, each integrated as its lane finishes.                              |
 | 5     | `phase-5-owner-picks.md`           | parallel | The owner's 2026-11-20 layout and gap-analysis picks (#312, #333 to #355, #278), in three waves. Lands before the release candidate. |
 | 4     | `phase-4-release.md`               | serial   | v1 tagged, macOS and Windows installers on a GitHub Release, light theme audited, shortcut map complete.                  |
+| 6     | `phase-6-after-v1.md`              | candidates | Not started. A list of candidates after v1, with no order and no owner picks yet.                                      |
 
 ## Dependency graph
 
@@ -210,6 +212,7 @@ Per the owner on 2026-11-20, the phase 5 work packages ([plan](phase-5-owner-pic
   | Time from file drop to first paint                      | 500 ms   | asserted by the e2e suite                  | pass    |
 
 - **Release**. v1 tag, installers for macOS and Windows attached to a GitHub Release, the light theme audited screen by screen, the shortcut reference complete.
+  **Shipping in v1** (2026-12-02; the owner skipped the release candidate tag, see [release.md](../reference/release.md)). Phases 0 to 3 and phase 5 are done, and so are WP-100 (the light theme audit), WP-101 (the shortcut map) and WP-102 (the Windows build and release workflow). WP-103 (the final budgets) and WP-104 (the README, screenshots and install notes) merge before the `v1.0.0` tag, which the lead pushes; the owner then publishes the draft release. What could come next is listed in [phase-6-after-v1.md](phase-6-after-v1.md).
 
 ## Budgets
 
