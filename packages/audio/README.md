@@ -948,6 +948,18 @@ wrap's baseline reset, a ramp's start level, the file's own changes at their tim
 `replan: false` there is no plan, so a wrap's reset handed out before the edit still lands at the
 old channel level, and a ramp ahead still starts from the old one.
 
+A program edit on a GM track (#564) sets the new instrument now, which by itself drops every
+program change scheduled after now: a wrap's baseline reset (computed from the old program) and
+the file's own beat changes. With re-planning on, `restoreProgram` issues them again from
+`mixPlan()`, in time order: the new program at each wrap handed out, then what the file sets at the
+run start and at each beat ahead, at their own times and values. Notes already handed out (the
+first half second after the edit, the wrap's first note when it was in that window) keep the
+instrument they were started with, since the sampler reads it when the note is handed out; no
+note is cancelled, lost or doubled, and everything handed out after the edit has the new
+program. With `replan: false` there is no plan: the edited instrument is set now and the changes
+ahead are dropped, so a file change inside the 0.5 s window is missed until the next wrap or
+change is handed out. A pack track keeps its pack through a program edit and is not touched.
+
 **Level step.** A voice is mono and the chorus stage's head is stereo, and a `StereoPannerNode`
 pans mono at about -3 dB per side where stereo input passes through at centre. A strip through
 the chorus stage is therefore 3.01 dB louder than the direct path even at `mix` 0 (measured and
