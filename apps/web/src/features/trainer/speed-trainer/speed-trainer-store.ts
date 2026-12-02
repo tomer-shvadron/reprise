@@ -150,7 +150,8 @@ export function createSpeedTrainer(services: SpeedTrainerServices) {
         return;
       }
       const heard = plan?.percents[settled.result.run.stepIndex];
-      if (heard !== undefined && heard !== before) say(heard);
+      // Not while held: the user's tempo is what plays then, and the percent said would be wrong.
+      if (heard !== undefined && heard !== before && get().status === 'running') say(heard);
     };
 
     const end = (message?: string) => {
@@ -187,7 +188,8 @@ export function createSpeedTrainer(services: SpeedTrainerServices) {
         // Nothing was published, so only a take-back's press is carried over.
         if (pressed && !before.missed) set({ missed: true });
         const back = plan.percents[before.stepIndex];
-        if (back !== undefined && back !== applied) setTempo(back);
+        // A held run leaves the user's tempo alone.
+        if (status === 'running' && back !== undefined && back !== applied) setTempo(back);
       }
       const loop = state.lastLoop;
       const fresh = loop !== undefined && loop !== handled;

@@ -434,7 +434,7 @@ describe('a stepDown take-back on the real engine (#547, part C)', () => {
     const next = between(heard, w2, w2 + 1.9);
     for (const gap of gaps([...ending, ...next.slice(0, 1)])) expect(gap).toBeCloseTo(1 / 3, 3);
     expect(next[0]).toBeCloseTo(w2, 3);
-    expect(next.length).toBeGreaterThanOrEqual(3);
+    expect(next).toHaveLength(4);
     for (const gap of gaps(next)) expect(gap).toBeCloseTo(0.5, 3);
     const passes = loops.map((loop) => loop.pass);
     expect(new Set(passes).size).toBe(passes.length);
@@ -447,12 +447,14 @@ describe('a stepDown take-back on the real engine (#547, part C)', () => {
     const w3 = w2 + RAMP_PASS;
     const { loops, heard } = await takeBack(2, w3 - 0.4, 7);
     expect(loops[1]?.when).toBeCloseTo(w2, 3);
+    // The press comes after pass 3's event, so it is the pending verdict that is taken back.
+    expect(loops[2]?.arrivedAt ?? Infinity).toBeLessThan(w3 - 0.4);
     const ending = between(heard, w2, w3);
     expect(ending).toHaveLength(4);
     const next = between(heard, w3, w3 + 1.9);
     for (const gap of gaps([...ending, ...next.slice(0, 1)])) expect(gap).toBeCloseTo(1 / 3, 3);
     expect(next[0]).toBeCloseTo(w3, 3);
-    expect(next.length).toBeGreaterThanOrEqual(3);
+    expect(next).toHaveLength(4);
     for (const gap of gaps(next)) expect(gap).toBeCloseTo(0.5, 3);
   });
 });

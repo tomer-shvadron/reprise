@@ -320,6 +320,7 @@ describe('the speed trainer store', () => {
       services.playback.setState({ transport: 'paused' });
       expect(tempo().value).toBe(100);
       expect(trainer.getState().stepIndex).toBe(0);
+      expect(trainer.getState().status).toBe('running');
     });
 
     describe('the panel shows the run as heard, and a take-back cuts at the wrap (#547, part C)', () => {
@@ -460,6 +461,32 @@ describe('the speed trainer store', () => {
         heard(t.services, t.opened, 0);
         expect(t.trainer.getState()).toMatchObject({ stepIndex: 0, reps: 0, missed: false });
         expect(record).toHaveBeenCalledTimes(1);
+      });
+
+      it('does not announce a step while held', async () => {
+        const { services, trainer, loop, opened } = await setup();
+        const texts = announced(services);
+        trainer.getState().setConfig({ ...ramp, repsPerStep: 1 });
+        trainer.getState().start();
+        heard(services, opened, 3000);
+        loop();
+        services.fakeAudio.setTempo('percent', 90);
+        expect(trainer.getState().status).toBe('held');
+        heard(services, opened, 0);
+        expect(trainer.getState().stepIndex).toBe(1);
+        expect(texts).not.toContain('Speed trainer: 110 percent');
+      });
+
+      it('leaves the user’s tempo alone when a pause drops a verdict while held', async () => {
+        const { services, trainer, loop, tempo, opened } = await setup();
+        trainer.getState().setConfig({ ...ramp, repsPerStep: 1 });
+        trainer.getState().start();
+        heard(services, opened, 3000);
+        loop();
+        services.fakeAudio.setTempo('percent', 90);
+        services.playback.setState({ transport: 'paused' });
+        expect(tempo().value).toBe(90);
+        expect(trainer.getState().status).toBe('held');
       });
 
       it('resumes a held run at the step the engine plays', async () => {
