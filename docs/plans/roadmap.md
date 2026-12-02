@@ -22,7 +22,7 @@ Phase 0  Foundation                    [S]
 Phase 1  Model core                    [S]
 Phase 2  Three lanes -> Player         [P:score] [P:audio] [P:formats]  then  [I] player checkpoint
 Phase 3  Four lanes -> Full feature    [P:formats] [P:app] [P:score] [P:audio]  then  [I] per checkpoint
-Phase 5  Owner picks                   [P:app] [P:score] [P:audio] [P:formats]  (before the release candidate)
+Phase 5  Owner picks                   [P:app] [P:score] [P:audio] [P:formats]  (before the release)
 Phase 4  Release                       [S]  (after phase 5: WP-100, WP-103, WP-104, then the v1.0.0 tag)
 Phase 6  After v1                      candidates only, no order
 ```
@@ -33,7 +33,7 @@ Phase 6  After v1                      candidates only, no order
 | 1     | `phase-1-model-core.md`            | serial   | The contracts in `../specs/architecture.md` are implemented in `@reprise/model` with tests. Contracts are frozen.        |
 | 2     | `phase-2-lanes-to-player.md`       | parallel | **Player checkpoint**: open a downloaded gp5, read it, play it with correct repeats, loop, slow down, mix, print.         |
 | 3     | `phase-3-lanes-to-full-feature.md` | parallel | **Library, trainer, editor and HQ sound checkpoints**, each integrated as its lane finishes.                              |
-| 5     | `phase-5-owner-picks.md`           | parallel | The owner's 2026-11-20 layout and gap-analysis picks (#312, #333 to #355, #278), in three waves. Lands before the release candidate. |
+| 5     | `phase-5-owner-picks.md`           | parallel | The owner's 2026-11-20 layout and gap-analysis picks (#312, #333 to #355, #278), in three waves. Lands before the release. |
 | 4     | `phase-4-release.md`               | serial   | v1 tagged, macOS and Windows installers on a GitHub Release, light theme audited, shortcut map complete.                  |
 | 6     | `phase-6-after-v1.md`              | candidates | Not started. A list of candidates after v1, with no order and no owner picks yet.                                      |
 
@@ -168,7 +168,7 @@ flowchart TB
   WP100 --> WP103
 ```
 
-Per the owner on 2026-11-20, the phase 5 work packages ([plan](phase-5-owner-picks.md)) land before WP-100. The release candidate, which the graph cannot show, is cut after WP-100; WP-103 takes its final measurement on it, and WP-104 comes last.
+Per the owner on 2026-11-20, the phase 5 work packages ([plan](phase-5-owner-picks.md)) land before WP-100. The release, which the graph cannot show, follows WP-100. The owner first planned a release candidate for WP-103 to measure and dropped its tag on 2026-12-02: WP-103 measures `main` at the commit the hand run of `release.yml` packaged, and WP-104 comes last.
 
 ## Checkpoints and their definition of done
 
