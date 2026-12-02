@@ -43,19 +43,21 @@ animation frame -> currentTime -> position event
   pace step is pending there); a loop change at the handed-out wrap the new loop would not make, or
   at the new loop's end inside the window (`now + 50 ms` if the playhead is already past it); a
   loop-end cut is placed at the end less the largest before-beat grace lead of the beats landing
-  there, so such a beat (its grace and main notes) is cancelled or sent as one unit; when that is
-  earlier than `now + 50 ms` the grace cannot be taken back, so the crossing stands as handed out
-  and the change applies from the cursor: a cleared or lengthened loop plays the loop once more,
-  then the beat after it, a shortened one jumps back at the cursor, and nothing is lost or
-  sounded twice. The same cut applies when the cursor has already passed the grace start but the
-  crossing at the end is not handed out yet (the old plan has decided the beat): the change cuts
-  back to the grace start, or, if that is closer than `now + 50 ms`, waits: for the crossing of
-  the old end (cleared or lengthened), or until the run is past the beat's slot (a loop set or
-  shortened before it), so the beat is neither lost nor sounded on top of the wrap. This
-  applies to the first change of a burst; one inside the 100 ms throttle is applied at the cursor
-  first, as on `main`. A jump back past an end that is already behind waits while a grace is
-  sounding at the cut and falls back to the cursor, so within one look-ahead; the
-  metronome coming on cancels nothing and adds the missing clicks. The transport calls
+  there, so such a beat (its grace and main notes) is cancelled or sent as one unit. The same cut
+  applies when the cursor has already passed that grace start but the crossing at the end is not
+  handed out yet (the old plan has decided the beat). When the crossing is already handed out and
+  the cut would be earlier than `now + 50 ms`, the crossing stands and the change applies from the
+  cursor: a cleared or lengthened loop plays the loop once more, then the beat after it, and a
+  shortened one jumps back at the cursor. A jump back past an end that is already behind waits
+  while a grace is sounding at the cut and falls back to the cursor, so within one look-ahead.
+  **Limits of the loop cut, as before #547:** (a) a loop change made inside the grace lead before
+  the loop end, when that lead starts less than 50 ms ahead and the crossing is not handed out yet
+  (a lead of about 0.45 s or more at the 0.5 s look-ahead: four 16th graces at 120 BPM), is
+  applied at the cursor, and the graced beat after the loop can be lost (cleared, lengthened) or
+  sound over the wrap (set, shortened); (b) a loop change inside the 100 ms throttle of the last
+  re-plan is applied at the cursor first, so its trailing re-plan sees the new loop as already in
+  effect and the same loss or doubling of such a beat can happen. The metronome coming on cancels
+  nothing and adds the missing clicks. The transport calls
   `sink.cancelFrom(D)` and `metronome.cancelClicksFrom(D)` (the count-in is never touched),
   rewinds the run to its state at `D` and hands the whole window out again before the call
   returns, so the stall protection is whole right after a re-plan. Everything due before `D` stays
