@@ -1322,7 +1322,9 @@ describe('a tempo change after a loop change that came too late (#547)', () => {
     const r = await run([0, 0], () => undefined, 2.06);
     const cuts = replans(r);
     expect(cuts).toHaveLength(1);
-    expect(cuts[0]?.when).toBeCloseTo(2.11, 1);
+    // Not moved to the wrap (2.1 s): it is the tempo's own cut, 50 ms plus a scheduler tick after 2.06 s.
+    expect(cuts[0]?.when).toBeGreaterThan(2.1 + 0.005);
+    expect(cuts[0]?.when).toBeLessThan(2.06 + 0.05 + 2 * TICK);
     expect(beatOf(r.sink)).toHaveLength(1);
     noDoubles(r.sink);
   });

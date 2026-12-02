@@ -340,9 +340,8 @@ describe('loopDecision and afterStanding: a loop decision a too-late change left
       ...wrapped,
       segment(4, 0, fast, { loopPasses: 2, wrap: true, opensAfter: 3840 }),
     ];
-    // Pieces as of a re-plan at 1 s, judged as of 3.9 s: both wraps are too late to take back.
-    const pieces = piecesAfter(line, twice, 1000, 1);
-    expect(loopDecision(line, twice, pieces, undefined, undefined, 3.9, 1000)).toEqual({
+    // At 3.9 s the second wrap's grace start (3.875 s) is already behind: it is too late to take back.
+    expect(decide(twice, undefined, 3.9, 1000)).toEqual({
       cut: undefined,
       standsUntil: 2,
     });
