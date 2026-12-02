@@ -40,7 +40,7 @@ animation frame -> currentTime -> position event
   `Segment` per anchor, the run's state over each stretch of what is handed out. A control picks a
   cut time `D`, never earlier than now plus `REPLAN_MARGIN` (50 ms), and the first moment its new
   plan differs from the handed-out one: a tempo change cuts at `D = now + 50 ms` (at the wrap, if a
-  pace step is pending there); a loop change at the handed-out wrap the new loop would not make, or
+  pace step is pending there, or, with `setTempo(…, { fromWrap: true })`, at the last wrap handed out when it is at least 50 ms ahead, so everything before that wrap keeps its pace); a loop change at the handed-out wrap the new loop would not make, or
   at the new loop's end inside the window (`now + 50 ms` if the playhead is already past it); a
   loop-end cut is placed at the end less the largest before-beat grace lead of the beats landing
   there, so such a beat (its grace and main notes) is cancelled or sent as one unit. The same cut
@@ -268,22 +268,22 @@ across a wrap does not lose the next pass's. The `loop` event fires once per pas
 re-plan crosses the wrap a second time (a loop change re-arms it). `replan` (default true) is the
 switch described above.
 
-| Method                          | Behaviour                                                                                                                                                                                 |
-| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `load(score)`                   | Builds the timeline. The first load is `stopped` at tick 0; a load over a loaded timeline keeps the position and the state by the placement rule below, and the loop if its bars survive. |
-| `unload()`                      | Cuts if running, drops the timeline and the loop, `stopped` at tick 0. `seek` throws until the next `load`.                                                                               |
-| `play(fromTick?)`               | Starts from `fromTick`, the paused tick, or the start. A tick outside the loop starts at the loop start. Counts in when count-in is on. Resumes a suspended `AudioContext`.               |
-| `pause()`                       | Keeps the current tick, cuts every scheduled note and click.                                                                                                                              |
-| `stop()`                        | Cuts everything, returns to the loop start or the song start.                                                                                                                             |
-| `seek(tick)`                    | While playing: cuts, restarts from `tick` after `startLatency`, no count-in. Otherwise moves the resume point. Past the loop end, playback restarts at the loop start.                    |
-| `setTempo('percent', p)`        | Scales the whole tempo map: 50 plays at half speed. Heard within 50 ms (a re-plan); inside a `loop` handler it applies at the wrap.                                                       |
-| `setTempo('bpm', b)`            | Fixed tempo: every tick plays at `b` BPM, ignoring the tempo map's marks and ramps, the count-in included. Re-plans like `percent`.                                                       |
-| `setLoop({ startBar, endBar })` | Master-bar ids, inclusive. In playback order the occurrence holding the playhead wins, then the next one, then the first. `undefined` clears the loop. Re-plans within 50 ms.             |
-| `setCountIn(on)`                | One bar of clicks before the first beat (see below).                                                                                                                                      |
-| `setMetronome(on, volume)`      | A click per beat of the time signature, accented on the downbeat; `volume` 0 to 1 is the metronome's level only. Turning it on adds the clicks of the handed-out window from 50 ms on.    |
-| `setCountInVolume(volume)`      | 0 to 1 (`RangeError` outside); the level of the count-in clicks, which go to their own click synth (`countIn` option, a second `ClickSynth` by default), 0.7 until set.                   |
-| `on(event, handler)`            | `position`, `state`, `loop`; returns an unsubscribe.                                                                                                                                      |
-| `dispose()`                     | Cuts everything, stops the timers, drops handlers, disposes the sinks.                                                                                                                    |
+| Method                          | Behaviour                                                                                                                                                                                                                                           |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `load(score)`                   | Builds the timeline. The first load is `stopped` at tick 0; a load over a loaded timeline keeps the position and the state by the placement rule below, and the loop if its bars survive.                                                           |
+| `unload()`                      | Cuts if running, drops the timeline and the loop, `stopped` at tick 0. `seek` throws until the next `load`.                                                                                                                                         |
+| `play(fromTick?)`               | Starts from `fromTick`, the paused tick, or the start. A tick outside the loop starts at the loop start. Counts in when count-in is on. Resumes a suspended `AudioContext`.                                                                         |
+| `pause()`                       | Keeps the current tick, cuts every scheduled note and click.                                                                                                                                                                                        |
+| `stop()`                        | Cuts everything, returns to the loop start or the song start.                                                                                                                                                                                       |
+| `seek(tick)`                    | While playing: cuts, restarts from `tick` after `startLatency`, no count-in. Otherwise moves the resume point. Past the loop end, playback restarts at the loop start.                                                                              |
+| `setTempo('percent', p)`        | Scales the whole tempo map: 50 plays at half speed. Heard within 50 ms (a re-plan); inside a `loop` handler it applies at the wrap. `{ fromWrap: true }` applies from the last handed-out wrap (the speed trainer's take-back), else as without it. |
+| `setTempo('bpm', b)`            | Fixed tempo: every tick plays at `b` BPM, ignoring the tempo map's marks and ramps, the count-in included. Re-plans like `percent`.                                                                                                                 |
+| `setLoop({ startBar, endBar })` | Master-bar ids, inclusive. In playback order the occurrence holding the playhead wins, then the next one, then the first. `undefined` clears the loop. Re-plans within 50 ms.                                                                       |
+| `setCountIn(on)`                | One bar of clicks before the first beat (see below).                                                                                                                                                                                                |
+| `setMetronome(on, volume)`      | A click per beat of the time signature, accented on the downbeat; `volume` 0 to 1 is the metronome's level only. Turning it on adds the clicks of the handed-out window from 50 ms on.                                                              |
+| `setCountInVolume(volume)`      | 0 to 1 (`RangeError` outside); the level of the count-in clicks, which go to their own click synth (`countIn` option, a second `ClickSynth` by default), 0.7 until set.                                                                             |
+| `on(event, handler)`            | `position`, `state`, `loop`; returns an unsubscribe.                                                                                                                                                                                                |
+| `dispose()`                     | Cuts everything, stops the timers, drops handlers, disposes the sinks.                                                                                                                                                                              |
 
 Ticks given to `play` and `seek` are **playback ticks** (`PlaybackPosition.playbackTick`), which
 count every pass of a repeat; a written-order tick from `tickOf` is the same thing in a score
@@ -454,8 +454,10 @@ assignments by track); it is not part of the contract.
   (`when` says when), once per pass. `advance` returns right after a wrap and the transport emits
   the event before scheduling the next pass, so a speed trainer that calls `setTempo` from the
   handler gets the new tempo from the first note of the pass. A tempo set outside the handler
-  re-plans from 50 ms ahead instead (from the wrap, if the pace there differs): the take-back of
-  a step is therefore not audible.
+  re-plans from 50 ms ahead instead (from the wrap, if the pace there differs); with `fromWrap` it
+  cuts at the last handed-out wrap, so the trainer's take-back is not audible whatever the step goes
+  back to (a press under 50 ms before the wrap re-plans 50 ms into the next pass). `fromWrap` skips
+  the 100 ms throttle (one call per press) and is decided at call time: nothing is stored.
 
 ## Decisions
 
