@@ -1,9 +1,11 @@
 import type { Id, Score, Track } from '@reprise/model';
 
 import { ClickSynth } from './click-synth';
+import { lastValue, rampSeconds } from './mix-plan';
+import type { MixPlan } from './mix-plan';
 import { GmBank } from './gm-bank';
 import { outputLatencyOf } from './output-latency';
-import { mixSendsOf } from './effects/mix-sends';
+import { changeReaches, mixSendsOf } from './effects/mix-sends';
 import { trackEffectsOf } from './effects/presets';
 import type { MixSends, EffectStage } from './effects/presets';
 import { Sampler } from './sampler/sampler';
@@ -505,14 +507,20 @@ export function createAudioEngine(options: AudioEngineOptions): AudioEngine {
     }
   }
 
-  /** Re-resolves every held track's effects; a strip whose chain did not change does nothing. */
-  function applyEffects(tracks: readonly Track[]): void {
+  /**
+   * Re-resolves every held track's effects; a strip whose chain did not change does nothing. With
+   * `restore` (the default), a send or chorus lane the edit put at a starting level while the file
+   * drives it is put back as a seek would: see `restoreSends`. `attach` passes false, because its
+   * restart restores everything.
+   */
+  function applyEffects(tracks: readonly Track[], restore = true): void {
     if (!live) return;
     const { sampler } = live;
     const held = new Set(sampler.trackIds);
     const assignments = [...loadedPacks.values()].map((entry) => entry.assignment);
     // The whole song, not just `tracks`: a change on any track can be `allTracks`.
     const sends = mixSendsOf(attached?.tracks ?? tracks);
+    const reset: [Track, 'reverb' | 'chorus'][] = [];
     for (const track of tracks) {
       if (!held.has(track.id)) continue;
       const { spec, sends: driven } = trackEffectsOf(
@@ -522,7 +530,47 @@ export function createAudioEngine(options: AudioEngineOptions): AudioEngine {
         sends.get(track.id),
       );
       fileSends.set(track.id, driven);
-      sampler.setEffects(track.id, spec, driven);
+      const done = sampler.setEffects(track.id, spec, driven);
+      if (done.reverb) reset.push([track, 'reverb']);
+      if (done.chorus) reset.push([track, 'chorus']);
+    }
+    if (restore && reset.length > 0) restoreSends(reset);
+  }
+
+  /**
+   * Puts back the send and chorus lanes an edit reset while the file drives them, with no rewind
+   * and no note touched: what the beats before the playhead give, now, then each change handed
+   * out ahead in time order, a wrap's baseline and replay included. Nothing without a plan
+   * (`replan: false`, nothing running), which leaves the lanes as the edit made them.
+   */
+  function restoreSends(reset: readonly [Track, 'reverb' | 'chorus'][]): void {
+    if (!live) return;
+    const plan = live.transport.mixPlan();
+    if (!plan) return;
+    const { sampler, context } = live;
+    const now = context.currentTime;
+    for (const [track, part] of reset) {
+      sampler.cancelChannelSends(track.id, { [part]: true }, now);
+      sampler.setChannelSends(track.id, {
+        [part]: lastValue(plan.settled, track.id, part) ?? track.channel[part],
+      });
+      for (const item of plan.ahead) {
+        if (item.kind === 'start') {
+          const value =
+            lastValue(item.settled, track.id, part) ??
+            (item.crossing ? track.channel[part] : undefined);
+          if (value !== undefined)
+            sampler.setChannelSends(track.id, { [part]: value }, { at: item.when });
+          continue;
+        }
+        const change = item.onset.mix[part];
+        if (!change || !changeReaches(change, item.onset.track.id, track.id)) continue;
+        sampler.setChannelSends(
+          track.id,
+          { [part]: change.value },
+          { at: item.when, ramp: rampSeconds(change.duration, item.secondsPerTick) },
+        );
+      }
     }
   }
 
@@ -558,7 +606,7 @@ export function createAudioEngine(options: AudioEngineOptions): AudioEngine {
       if (old.channel !== track.channel) sampler.setTrack(track.id, baselineOf(track));
     }
     attached = next;
-    applyEffects(next.tracks);
+    applyEffects(next.tracks, false);
   }
 
   function makeLive(context: BaseAudioContext): Live {
@@ -677,6 +725,26 @@ export function createAudioEngine(options: AudioEngineOptions): AudioEngine {
   }
 
   /**
+   * What a channel edit sets on a running strip: mute and solo, and each of volume and pan only
+   * when the edit moved it and the file has not changed it before the playhead. A pan edit never
+   * moves the volume, and the reverse; a parameter the beats have changed keeps what they give
+   * (the strip holds it, a ramp in flight runs on), exactly as after a seek, and one they have
+   * not takes the edited value at once. Without a plan (stopped, `replan: false`) the edited
+   * parameters are set, as before.
+   */
+  function editedParams(old: Track, track: Track, plan: MixPlan | undefined): TrackParams {
+    const { volume, pan, mute, solo } = baselineOf(track);
+    const settles = (part: 'volume' | 'pan') =>
+      plan !== undefined && lastValue(plan.settled, track.id, part) !== undefined;
+    return {
+      mute,
+      solo,
+      ...(old.channel.volume !== track.channel.volume && !settles('volume') && { volume }),
+      ...(old.channel.pan !== track.channel.pan && !settles('pan') && { pan }),
+    };
+  }
+
+  /**
    * A timeline-neutral edit: channel and program changes go straight to the strips, and a track
    * whose pack instrument changed takes the new one.
    */
@@ -690,6 +758,13 @@ export function createAudioEngine(options: AudioEngineOptions): AudioEngine {
     const sampler = live?.sampler;
     const held = new Set(sampler?.trackIds);
     const reprogrammed = new Set<Id>();
+    // Read once, and only for an edit that moved a channel: the file's volume and pan changes
+    // before the playhead stay in effect over a channel edit (#547, part B2).
+    const plan = next.tracks.some(
+      (track, index) => previous.tracks[index]?.channel !== track.channel,
+    )
+      ? live?.transport.mixPlan()
+      : undefined;
     next.tracks.forEach((track, index) => {
       const old = previous.tracks[index];
       if (!old) return;
@@ -700,7 +775,7 @@ export function createAudioEngine(options: AudioEngineOptions): AudioEngine {
         reprogrammed.add(track.id);
       }
       if (!sampler || !held.has(track.id)) return;
-      if (old.channel !== track.channel) sampler.setTrack(track.id, baselineOf(track));
+      if (old.channel !== track.channel) sampler.setTrack(track.id, editedParams(old, track, plan));
       if (resample || old.program !== track.program) {
         const instrument = instrumentFor(track, track.program);
         if (instrument) sampler.setInstrument(track.id, instrument);

@@ -298,9 +298,17 @@ export class Sampler {
     return this.#reverb;
   }
 
-  /** Moves a track's strip to the effects `spec`, glitch-free; `undefined` is no effects at all. */
-  setEffects(id: Id, spec: EffectSpec | undefined, driven?: MixSends): void {
-    this.#state(id).strip.setEffects(spec, driven);
+  /**
+   * Moves a track's strip to the effects `spec`, glitch-free; `undefined` is no effects at all.
+   * Returns the parts the file drives whose lane was put at a starting level.
+   */
+  setEffects(id: Id, spec: EffectSpec | undefined, driven?: MixSends): MixSends {
+    return this.#state(id).strip.setEffects(spec, driven);
+  }
+
+  /** Drops the pending changes of the named sends only, from `when` on; see `ChannelStrip.cancelChannelSends`. */
+  cancelChannelSends(id: Id, parts: { reverb?: boolean; chorus?: boolean }, when: number): void {
+    this.#state(id).strip.cancelChannelSends(parts, when);
   }
 
   get trackIds(): Id[] {
