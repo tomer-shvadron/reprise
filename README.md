@@ -2,9 +2,33 @@
 
 A Guitar Pro style tab player, trainer and editor for the desktop. Built so one person can play guitar again.
 
-Reprise opens Guitar Pro files (gp3, gp4, gp5, gpx, gp), renders them as tab with rhythm notation or standard notation, plays them back with sampled instruments at any tempo, loops sections for practice, and lets you write and edit tabs. It runs as an Electron app on macOS, with Windows builds in CI.
+Reprise opens Guitar Pro files (gp3, gp4, gp5, gpx, gp), renders them as tab with rhythm notation or standard notation, plays them back with sampled instruments at any tempo, loops sections for practice, and lets you write and edit tabs. It runs as an Electron app on macOS (Apple silicon) and Windows (x64). Intel Macs are not supported ([ADR-0029](docs/decisions/0029-drop-intel-mac-support.md)).
 
-Status: **foundation in progress.** See `docs/plans/roadmap.md` for what comes next.
+Status: **v1.** The player, the library, the speed trainer, tuner and metronome, the editor and the sound packs are built, and the installers are on the [Releases page](https://github.com/tomer-shvadron/reprise/releases). What is in and what is deferred is in [Scope for v1](docs/specs/scope-v1.md); candidates for what comes next are in [phase-6-after-v1.md](docs/plans/phase-6-after-v1.md).
+
+![The player in the dark theme: a score in tab and standard notation with chord diagrams, the track list, the transport bar and the fretboard](docs/assets/readme/player-dark.png)
+
+![The same score in the light theme](docs/assets/readme/player-light.png)
+
+![The editor: the note cursor on a tab, with the toolbar for the note's duration and effects](docs/assets/readme/editor-dark.png)
+
+![The mixer: seven tracks with volume, pan, sound and effects per track, and the master volume](docs/assets/readme/mixer-dark.png)
+
+## Install
+
+To use the app, not build it: download the installer for your computer from the [Releases page](https://github.com/tomer-shvadron/reprise/releases).
+
+| Your computer                      | Download                                  |
+| ---------------------------------- | ----------------------------------------- |
+| Mac with Apple silicon (M1 and on) | `Reprise-<version>-mac-arm64.dmg`         |
+| Windows 10 or 11, 64-bit           | `Reprise-<version>-windows-x64-setup.exe` |
+
+The builds are not signed or notarized, so macOS and Windows warn the first time you open Reprise:
+
+- **macOS:** open the `.dmg` and drag Reprise to Applications. On macOS 15 and later, open Reprise once and choose **Done** in the warning, then go to System Settings → Privacy & Security and choose **Open Anyway**. On macOS 14 and earlier, Control-click Reprise in Finder, choose **Open**, then confirm.
+- **Windows:** run the setup file. At "Windows protected your PC" choose **More info**, then **Run anyway**.
+
+After that it opens normally. The full notes, with the microphone permission for the tuner and how to check a download against `SHA256SUMS.txt`, are in [`.github/release/install.md`](.github/release/install.md) and on each release.
 
 ## Documentation
 
@@ -50,6 +74,6 @@ pnpm e2e            # the player flows: Playwright Test against the production b
 
 `pnpm --filter @reprise/web preview` serves the last build.
 
-`pnpm desktop:build` writes installers for the machine's own architecture to `apps/desktop/release/`: on macOS a `.dmg` and a `.zip`, on Windows an NSIS installer. Releases ([how](docs/reference/release.md)) carry arm64 for macOS (Apple silicon only) and x64 for Windows. The builds are unsigned, so the first time you open the macOS app, right-click it in Finder and choose **Open**, then confirm; on macOS 15 and later use System Settings → Privacy & Security → **Open Anyway** instead. After that it opens normally.
+`pnpm desktop:build` writes installers for the machine's own architecture to `apps/desktop/release/`: on macOS a `.dmg` and a `.zip`, on Windows an NSIS installer. Releases ([how](docs/reference/release.md)) carry arm64 for macOS (Apple silicon only) and x64 for Windows. The builds are unsigned; the first-launch steps are in [Install](#install).
 
 `pnpm install` also downloads the headless Chromium shell (about 100 MB) that the `audio` tests run in. `pnpm exec playwright install chromium` adds the full browser, needed only to watch those tests with `--browser.headless=false`, or the player flows with `pnpm e2e --headed` or `--ui`. `pnpm bootstrap` downloads the Electron binary up front; without it, the first `pnpm desktop:dev` or `pnpm desktop:build` does.
