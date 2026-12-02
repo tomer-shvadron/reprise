@@ -248,20 +248,29 @@ describe('a graced beat at a loop end', () => {
         [undefined, range],
       ] as const) {
         const change = decide(before, after, 1.5);
-        expect(change).toMatchObject({ cut: { index: 0, tick: 3600 } });
+        expect(change).toMatchObject({ index: 0, tick: 3600 });
       }
     });
 
-    it('waits when that is closer than the margin: for the wrap, or past the beat', () => {
-      expect(decide(range, undefined, 1.9)).toEqual({ defer: { loop: undefined, at: 'wrap' } });
-      // The beat (a quarter) ends at tick 3840 + 960.
-      expect(decide(undefined, range, 1.9)).toEqual({ defer: { loop: range, at: 4800 } });
+    it('applies at the cursor when the grace start is closer than the margin', () => {
+      // The grace start (1.875 s) is before d0: no cut, as on main.
+      expect(decide(range, undefined, 1.9)).toBeUndefined();
+      expect(decide(undefined, range, 1.9)).toBeUndefined();
     });
 
-    it('decides nothing for the same end, before the grace start, or at the end', () => {
+    it('takes a cursor a rounding short of the end as not yet crossed', () => {
+      for (const cursor of [3840 - 1e-7, 3840 - 1e-3]) {
+        expect(windowChange(line, here, range, undefined, cursor, 1.5)).toMatchObject({
+          tick: 3600,
+        });
+      }
+      // Past the end by more than the rounding: the crossing is out, `loopCut` decides.
+      expect(windowChange(line, here, range, undefined, 3840 + 1e-3, 1.5)).toBeUndefined();
+    });
+
+    it('decides nothing for the same end or before the grace start', () => {
       expect(decide(range, { startTick: 960, endTick: 3840 }, 1.5)).toBeUndefined();
       expect(windowChange(line, here, range, undefined, 3500, 1.5)).toBeUndefined();
-      expect(windowChange(line, here, range, undefined, 3840, 1.5)).toBeUndefined();
     });
   });
 });

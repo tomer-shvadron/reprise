@@ -971,38 +971,97 @@ describe('a graced beat when the change comes before the crossing is out (#547)'
     noDoubles(r.sink);
   });
 
-  // A quarter-long grace (0.5 s) at 1.56 s: its due tick is 1.6 s, inside the 50 ms margin, so it
-  // cannot be taken back. The change waits, and nothing is lost or sounds twice.
-  it('waits for the crossing when a long grace is too late to take back: cleared', async () => {
-    const r = await change(4, [0, 0], 1.56, () => undefined);
-    expect(r.sink.cuts.filter((entry) => entry.kind === 'replan')).toHaveLength(0);
-    // The handed-out wrap stands: bar 1 plays once more from 2.1 s, then the beat, a pass later.
-    const second = r.sink.heard().notes.filter((n) => Math.abs(n.when - (LATENCY + BAR)) < 1e-6);
-    expect(second.map((n) => n.masterBarIndex)).toEqual([0]);
-    expect(beatOf(r.sink)).toHaveLength(1);
-    expect(beatOf(r.sink)[0]?.when).toBeCloseTo(LATENCY + 2 * BAR, 6);
-    noDoubles(r.sink);
-  });
+  // A quarter-long grace (0.5 s) at 1.56 s: its due tick is 1.6 s, inside the 50 ms margin, so the
+  // cut cannot be made. The change is applied at the cursor, exactly as with no re-plan: it can
+  // lose the beat (clear, lengthen) or sound it over the wrap (set), as it did before #547. These
+  // pin that, so a later change to this corner is noticed.
+  const rowsOf = (r: Rig) =>
+    byWhen(r.sink.heard().notes).map((n) => [n.when, n.masterBarIndex, n.beatIndex]);
 
-  it('waits for the crossing when a long grace is too late to take back: lengthened', async () => {
-    const r = await change(4, [0, 0], 1.56, (song) => barRange(song, 0, 1));
-    expect(r.sink.cuts.filter((entry) => entry.kind === 'replan')).toHaveLength(0);
-    const first = beatOf(r.sink).filter((n) => n.when < LATENCY + 3 * BAR - 1e-6);
-    expect(first).toHaveLength(1);
-    expect(first[0]?.when).toBeCloseTo(LATENCY + 2 * BAR, 6);
-    noDoubles(r.sink);
-  });
+  async function lateChange(
+    loop: [number, number] | undefined,
+    to: (song: Score) => ReturnType<typeof barRange> | undefined,
+    replan: boolean,
+  ) {
+    const song = graced(4);
+    const r = rig(song, 20, { replan });
+    if (loop) r.transport.setLoop(barRange(song, loop[0], loop[1]));
+    r.transport.play();
+    await drive(r.context, {
+      tickers: [r.scheduler],
+      actions: [
+        {
+          at: 1.56,
+          run: () => {
+            r.transport.setLoop(to(song));
+          },
+        },
+      ],
+    });
+    return r;
+  }
 
-  it('waits past the beat when a long grace is too late to take back: a loop set before it', async () => {
-    const r = await change(4, undefined, 1.56, (song) => barRange(song, 0, 0));
-    expect(r.sink.cuts.filter((entry) => entry.kind === 'replan')).toHaveLength(0);
-    // The beat, already out, sounds once at 2.1 s; the loop applies once its slot is over and
-    // playback jumps back then (2.225 s), not on top of the beat.
-    expect(beatOf(r.sink)).toHaveLength(1);
-    expect(beatOf(r.sink)[0]?.when).toBeCloseTo(LATENCY + BAR, 6);
-    const later = r.sink.heard().notes.filter((n) => n.when > LATENCY + BAR + 0.2);
-    expect(later[0]?.masterBarIndex).toBe(0);
-    noDoubles(r.sink);
+  const cases = [
+    ['cleared', [0, 0], () => undefined],
+    ['lengthened', [0, 0], (song: Score) => barRange(song, 0, 1)],
+    ['set before the beat', undefined, (song: Score) => barRange(song, 0, 0)],
+  ] as const;
+  it.each(cases)(
+    'a long lead too late to take back, %s: as with no re-plan',
+    async (_, loop, to) => {
+      const r = await lateChange(loop && [loop[0], loop[1]], to, true);
+      expect(r.sink.cuts.filter((entry) => entry.kind === 'replan')).toHaveLength(0);
+      expect(rowsOf(r)).toEqual(rowsOf(await lateChange(loop && [loop[0], loop[1]], to, false)));
+    },
+  );
+
+  it('the same loop set again changes nothing: no second re-plan, the same notes heard', async () => {
+    const once = await change(1, [0, 0], 1.55, () => undefined);
+    const song = graced(1);
+    const twice = rig(song, 20);
+    twice.transport.setLoop(barRange(song, 0, 0));
+    twice.transport.play();
+    await drive(twice.context, {
+      tickers: [twice.scheduler],
+      actions: [
+        {
+          at: 1.55,
+          run: () => {
+            twice.transport.setLoop(undefined);
+          },
+        },
+        {
+          at: 1.7,
+          run: () => {
+            twice.transport.setLoop(undefined);
+          },
+        },
+      ],
+    });
+    expect(twice.sink.cuts.filter((entry) => entry.kind === 'replan')).toHaveLength(1);
+    expect(rowsOf(twice)).toEqual(rowsOf(once));
+    // A loop that was already set is the same.
+    const again = rig(song, 20);
+    again.transport.setLoop(barRange(song, 0, 0));
+    again.transport.play();
+    await drive(again.context, {
+      tickers: [again.scheduler],
+      actions: [
+        {
+          at: 1.55,
+          run: () => {
+            again.transport.setLoop(barRange(song, 0, 1));
+          },
+        },
+        {
+          at: 1.7,
+          run: () => {
+            again.transport.setLoop(barRange(song, 0, 1));
+          },
+        },
+      ],
+    });
+    expect(again.sink.cuts.filter((entry) => entry.kind === 'replan')).toHaveLength(1);
   });
 });
 
