@@ -56,7 +56,14 @@ animation frame -> currentTime -> position event
   applied at the cursor, and the graced beat after the loop can be lost (cleared, lengthened) or
   sound over the wrap (set, shortened); (b) a loop change inside the 100 ms throttle of the last
   re-plan is applied at the cursor first, so its trailing re-plan sees the new loop as already in
-  effect and the same loss or doubling of such a beat can happen. The metronome coming on cancels
+  effect and the same loss or doubling of such a beat can happen; (c) a loop cleared or lengthened
+  too late (after the crossing is handed out, within 50 ms plus the grace lead of the wrap),
+  followed within about 0.1 s by a re-plan that cuts before that crossing (typically a tempo
+  change): the too-late change already set the run to the new loop, so the cut takes the wrap back
+  and re-advances under the new loop, and a graced beat right after the loop end is not sent
+  (cleared, lengthened) or sounds next to the moved wrap (set, shortened). This one is worse than
+  before #547, which played that beat a pass later; part B2 of #547 fixes it. The metronome coming
+  on cancels
   nothing and adds the missing clicks. The transport calls
   `sink.cancelFrom(D)` and `metronome.cancelClicksFrom(D)` (the count-in is never touched),
   rewinds the run to its state at `D` and hands the whole window out again before the call
