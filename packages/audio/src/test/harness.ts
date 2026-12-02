@@ -243,6 +243,9 @@ export async function renderScore(score: Score, options: RenderOptions): Promise
     allNotesOff(when) {
       samplerSink.allNotesOff(when);
     },
+    cancelFrom(when) {
+      samplerSink.cancelFrom?.(when);
+    },
     dispose() {
       samplerSink.dispose?.();
     },

@@ -29,16 +29,43 @@ animation frame -> currentTime -> position event
 - **A stall shorter than about 525 ms loses nothing.** The window is 500 ms and a note up to 50 ms
   late is moved to `now` (`lateTolerance`). A longer main-thread stall drops what fell more than
   50 ms behind and keeps time: the song resumes on its grid, it does not slip (#542). The price of
-  the window is control latency; what waits for notes already handed out (up to 0.525 s), and what
-  does not:
+  the window would be control latency, so a control that changes what is already handed out
+  **re-plans** it (#547), and the window and its stall protection stay:
 
-  | Waits for the window                                                                                                                                                                | Takes effect at once                                                                                                           |
-  | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-  | Tempo (`retime` from the cursor); loop on, off or range; metronome on; the standalone click's settings (BPM, beats per bar, accents, subdivision); the speed trainer's `loop` event | Play, pause, stop, seek; mute, solo, volume and pan; metronome off; master volume; an edit or sound change (a cut and restart) |
+  | Waits for the window                         | Within 50 ms (a re-plan)                                                                                                                                                             | Takes effect at once                                                                                                           |
+  | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
+  | The speed trainer's `loop` event (see below) | Tempo; loop on, off or range; metronome on; the standalone click's settings (BPM, beats per bar, accents, subdivision). About 150 ms while a slider is dragged (the 100 ms throttle) | Play, pause, stop, seek; mute, solo, volume and pan; metronome off; master volume; an edit or sound change (a cut and restart) |
+
+  **A re-plan** (`src/transport.ts`, pure parts in `src/replan.ts`): the transport keeps one
+  `Segment` per anchor, the run's state over each stretch of what is handed out. A control picks a
+  cut time `D`, never earlier than now plus `REPLAN_MARGIN` (50 ms), and the first moment its new
+  plan differs from the handed-out one: a tempo change cuts at `D = now + 50 ms` (at the wrap, if a
+  pace step is pending there); a loop change at the handed-out wrap the new loop would not make, or
+  at the new loop's end inside the window (`now + 50 ms` if the playhead is already past it); the
+  metronome coming on cancels nothing and adds the missing clicks. The transport calls
+  `sink.cancelFrom(D)` and `metronome.cancelClicksFrom(D)` (the count-in is never touched),
+  rewinds the run to its state at `D` and hands the whole window out again before the call
+  returns, so the stall protection is whole right after a re-plan. Everything due before `D` stays
+  exactly as scheduled, a note sounding at `D` included. The margin covers the render quantum, the
+  output's `baseLatency`, a cancel posted from the main thread landing at the next quantum, and
+  the re-plan's own cost (a few ms, measured in #547); `D` is computed from the same tick the
+  re-send starts at, so an event exactly at `D` is heard once. A change within 100 ms of the last
+  re-plan is applied at the cursor at once and fixed by one trailing re-plan with the latest value
+  (at most 10 re-plans a second). `replan: false` on `createTransport` or `createAudioEngine`, or a
+  sink without `cancelFrom`, applies every change at the cursor, up to the window later, exactly
+  as before.
+
+  What a re-plan does not undo is in the `InstrumentSink` contract above: a slide pair the cut
+  falls between becomes a note plus a struck note (only when the cut lies between the two notes of a
+  pair), round-robin counters advance, and a choke or steal a cancelled note made on a kept voice
+  stays, so slowing down, a kept let-ring note ends at its old time without its release sample
+  (documented, not restored). A tempo set inside a `loop` handler (the speed trainer's step) keeps
+  applying exactly at the wrap, with nothing to cancel.
 
   `Beat.mix` changes are in neither column: they are scheduled at their beat, so they are exact at any window.
 
-- **The core is pure.** `advance`, `startRun`, `retime` and `withLoop` (`src/scheduler.ts`) take
+- **The core is pure.** `advance`, `startRun`, `retime`, `withLoop` (`src/scheduler.ts`) and the
+  re-plan's cut finders (`src/replan.ts`) take
   and return plain data and never touch Web Audio or a timer, so moving the scheduler into a
   worker or an AudioWorklet (ADR-0004's documented mitigation) changes only `transport.ts`.
 - **Two layers.** `createTransport` (`src/transport.ts`) is the sink-driven core: timeline,
@@ -196,12 +223,17 @@ per note at the note's MIDI pitch) for listening before the sampler exists.
 
 ## Transport API
 
-`createTransport({ context, sink, metronome?, countIn?, scheduler?, frames?, lookahead?, startLatency?, onRunStart? })`
+`createTransport({ context, sink, metronome?, countIn?, scheduler?, frames?, lookahead?, startLatency?, onRunStart?, onWrap?, replan? })`
 returns a `Transport`, the core of the engine over any sink (it was `createAudioEngine` before
 #94). `scheduler` and `frames` are injectable `Ticker`s so offline tests drive it
 deterministically (`src/offline-driver.ts` suspends an `OfflineAudioContext` every 1024 frames
 and fires both). `onRunStart` runs as each run starts (play, resume, a seek or a load while
 running), before its first window is handed out; the engine resets the channel baseline there.
+`onWrap(when)` runs for every loop wrap the scheduler hands out, one a re-plan hands out again
+included, before the next pass is scheduled: the engine resets the baseline there, so a re-plan
+across a wrap does not lose the next pass's. The `loop` event fires once per pass, not again when a
+re-plan crosses the wrap a second time (a loop change re-arms it). `replan` (default true) is the
+switch described above.
 
 | Method                          | Behaviour                                                                                                                                                                                 |
 | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -211,11 +243,11 @@ running), before its first window is handed out; the engine resets the channel b
 | `pause()`                       | Keeps the current tick, cuts every scheduled note and click.                                                                                                                              |
 | `stop()`                        | Cuts everything, returns to the loop start or the song start.                                                                                                                             |
 | `seek(tick)`                    | While playing: cuts, restarts from `tick` after `startLatency`, no count-in. Otherwise moves the resume point. Past the loop end, playback restarts at the loop start.                    |
-| `setTempo('percent', p)`        | Scales the whole tempo map: 50 plays at half speed.                                                                                                                                       |
-| `setTempo('bpm', b)`            | Fixed tempo: every tick plays at `b` BPM, ignoring the tempo map's marks and ramps, the count-in included. Re-anchors from the cursor like `percent`.                                     |
-| `setLoop({ startBar, endBar })` | Master-bar ids, inclusive. In playback order the occurrence holding the playhead wins, then the next one, then the first. `undefined` clears the loop.                                    |
+| `setTempo('percent', p)`        | Scales the whole tempo map: 50 plays at half speed. Heard within 50 ms (a re-plan); inside a `loop` handler it applies at the wrap.                                                       |
+| `setTempo('bpm', b)`            | Fixed tempo: every tick plays at `b` BPM, ignoring the tempo map's marks and ramps, the count-in included. Re-plans like `percent`.                                                       |
+| `setLoop({ startBar, endBar })` | Master-bar ids, inclusive. In playback order the occurrence holding the playhead wins, then the next one, then the first. `undefined` clears the loop. Re-plans within 50 ms.             |
 | `setCountIn(on)`                | One bar of clicks before the first beat (see below).                                                                                                                                      |
-| `setMetronome(on, volume)`      | A click per beat of the time signature, accented on the downbeat; `volume` 0 to 1 is the metronome's level only.                                                                          |
+| `setMetronome(on, volume)`      | A click per beat of the time signature, accented on the downbeat; `volume` 0 to 1 is the metronome's level only. Turning it on adds the clicks of the handed-out window from 50 ms on.    |
 | `setCountInVolume(volume)`      | 0 to 1 (`RangeError` outside); the level of the count-in clicks, which go to their own click synth (`countIn` option, a second `ClickSynth` by default), 0.7 until set.                   |
 | `on(event, handler)`            | `position`, `state`, `loop`; returns an unsubscribe.                                                                                                                                      |
 | `dispose()`                     | Cuts everything, stops the timers, drops handlers, disposes the sinks.                                                                                                                    |
@@ -381,13 +413,16 @@ assignments by track); it is not part of the contract.
   delay off the first onset and subtracts it.
 - A loop wraps on the exact tick: the first note of the next pass is one beat after the last
   note of the previous, with no gap or overlap.
-- A tempo change takes effect at the scheduling cursor, at most 500 ms (plus one tick) after the call: events
-  already handed out keep their time, and the gap straddling the cursor is part old tempo and
-  part new.
+- A tempo change is heard within 50 ms (about 150 ms while dragging): what is due before the cut
+  keeps its time, what is due from it on is handed out again at the new tempo, so the gap
+  straddling the cut is part old tempo, part new (#547). With `replan: false` it takes effect at the
+  scheduling cursor, at most 500 ms (plus one tick) after the call.
 - The `loop` event fires when the scheduler wraps, up to 500 ms before the wrap is heard
-  (`when` says when). `advance` returns right after a wrap and the engine emits the event before
-  scheduling the next pass, so a speed trainer that calls `setTempo` from the handler gets the
-  new tempo from the first note of the pass.
+  (`when` says when), once per pass. `advance` returns right after a wrap and the transport emits
+  the event before scheduling the next pass, so a speed trainer that calls `setTempo` from the
+  handler gets the new tempo from the first note of the pass. A tempo set outside the handler
+  re-plans from 50 ms ahead instead (from the wrap, if the pace there differs): the take-back of
+  a step is therefore not audible.
 
 ## Decisions
 
@@ -1665,7 +1700,7 @@ Planning and preload).
 ## Standalone click (#205)
 
 `engine.startClick(settings?)` runs a metronome with no score, for WP-072 and anything else that
-wants a click with no song open. `createStandaloneClick({ context, sink, scheduler?, lookahead?, startLatency? })`
+wants a click with no song open. `createStandaloneClick({ context, sink, scheduler?, lookahead?, startLatency?, replan? })`
 is the engine-free core; the engine gives it a `ClickSynth` on the master bus.
 
 - `ClickSettings`: `bpm` (10 to 600, of the beat the caller picks from the time signature: x/4 counts quarters, 6/8 is `beatsPerBar: 2, subdivision: 3` at the dotted quarter; the engine has no note value and WP-072's time-signature control owns the mapping), `beatsPerBar` (1 to 32),
@@ -1674,10 +1709,16 @@ is the engine-free core; the engine gives it a `ClickSynth` on the master bus.
   `DEFAULT_CLICK_SETTINGS` is 100 bpm in 4 with the downbeat stressed.
 - Same lookahead clock as the transport (a 500 ms window, a 25 ms worker tick, 30 ms start
   latency), so clicks are on the audio clock, not on a timer. The first click is beat 1 of the bar (accented if `accents[0]`).
-- `bpm` changes re-time the next click from the last one sent, at the new gap (no waiting out
-  a slow old beat); `beatsPerBar`, `accents` and `subdivision` from the next beat (a new
-  `beatsPerBar` takes the bar in progress: it ends at once when the position is past the new length,
-  else runs on to it), and `volume` at once: no beat is cut short and none doubled.
+- A change of `bpm`, `beatsPerBar`, `accents` or `subdivision` re-plans (#547): the clicks that
+  start less than 50 ms from now are kept, the rest are cancelled (`MetronomeSink.cancelClicksFrom`,
+  a click sounding is never cut) and handed out again, so it is heard within 50 ms. A new `bpm`
+  re-times the next click from the last kept one at the new gap (never before the cut);
+  `beatsPerBar`, `accents` and `subdivision` apply from the first beat boundary at or after the cut
+  (a new `beatsPerBar` takes the bar in progress: it ends at once when the position is past the new
+  length, else runs on to it), and `volume` at once: no beat is cut short and none doubled. Changes
+  within 100 ms of the last re-plan wait for one trailing re-plan. Without `replan` or
+  `cancelClicksFrom` a new `bpm` re-times from the last click sent and the rest apply at the next
+  beat, up to the window later.
 - Subdivision clicks are softer and lower than a beat (`click(when, false, true)`).
 - Exclusive with the song: `play` stops the click, `startClick` pauses the song. The `click`
   event (a boolean) reports both, so a mirror needs no guess.

@@ -1334,6 +1334,50 @@ describe('Beat.mix reverb and chorus', () => {
     engine.dispose();
   });
 
+  it('starts the next pass from the baseline when a tempo change re-plans across the wrap (#547)', async () => {
+    // Two 1/4 bars at 120 BPM: a 1 s pass whose second bar turns the volume down. The tempo change
+    // lands after the wrap is handed out, so the re-plan cancels the baseline reset at the wrap and
+    // `onWrap` must put it again.
+    const { channel } = createTrack('fretted');
+    let builder = score()
+      .tempo(120)
+      .timeSignature(1, 4)
+      .track('guitar', {
+        program: 25,
+        channel: { ...channel, volume: 100 },
+      });
+    for (let bar = 0; bar < 2; bar++) {
+      builder = builder
+        .bar()
+        .beat('4', [note(1, 3)], bar === 1 ? { mix: { volume: { value: 10 } } } : {});
+    }
+    const song = builder.build();
+    const [first, second] = song.masterBars;
+    if (!first || !second) throw new Error('two bars expected');
+    const { engine, render } = await setup({ seconds: 4 });
+    await engine.load(song, GM);
+    engine.setLoop({ startBar: first.id, endBar: second.id });
+    engine.play();
+    let at = 0;
+    const buffer = await render([
+      {
+        at: 0.85,
+        run: () => {
+          at = 0.85;
+          engine.setTempo('percent', 90);
+        },
+      },
+    ]);
+    engine.dispose();
+    const cut = at + 0.05;
+    const wrap = cut + (START + 1 - cut) * (100 / 90);
+    // The second pass's first note is as loud as the first pass's.
+    const loud = rms(buffer, START + 0.02, START + 0.3);
+    const next = rms(buffer, wrap + 0.02, wrap + 0.3);
+    expect(loud).toBeGreaterThan(1e-4);
+    expect(next / loud).toBeGreaterThan(0.7);
+  });
+
   it('never calls setChannelSends for a song with no reverb or chorus change', async () => {
     const { channel } = createTrack('fretted');
     let builder = score()
@@ -1384,6 +1428,25 @@ describe('Beat.mix reverb and chorus', () => {
         at: 2,
         run: () => {
           engine.play();
+        },
+      },
+      // A re-plan during playback re-sends the beat events and must stay as quiet (#547).
+      {
+        at: 2.3,
+        run: () => {
+          engine.setTempo('percent', 80);
+        },
+      },
+      {
+        at: 2.5,
+        run: () => {
+          engine.setLoop({ startBar: first.id, endBar: second.id });
+        },
+      },
+      {
+        at: 2.7,
+        run: () => {
+          engine.setMetronome(true, 0.5);
         },
       },
       {

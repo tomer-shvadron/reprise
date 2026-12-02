@@ -44,7 +44,11 @@ interface Harness {
   render(actions?: { at: number; run: () => void }[]): Promise<AudioBuffer>;
 }
 
-function harness(song: Score, seconds: number): Promise<Harness> {
+function harness(
+  song: Score,
+  seconds: number,
+  options: { replan?: boolean } = {},
+): Promise<Harness> {
   const context = new OfflineAudioContext({
     numberOfChannels: 1,
     length: Math.ceil(seconds * SAMPLE_RATE),
@@ -63,6 +67,7 @@ function harness(song: Score, seconds: number): Promise<Harness> {
     scheduler: scheduler.ticker,
     frames: frames.ticker,
     startLatency: LATENCY,
+    ...options,
     onRunStart: () => runStarts.push({ at: context.currentTime, notes: sink.notes.length }),
   });
   const states: PlaybackState[] = [];
@@ -737,8 +742,8 @@ describe('Transport (OfflineAudioContext)', () => {
     );
   });
 
-  it('applies a tempo change during playback from the next scheduled event', async () => {
-    const h = await harness(bars(3), 12);
+  it('applies a tempo change during playback from the next scheduled event (no re-plan)', async () => {
+    const h = await harness(bars(3), 12, { replan: false });
     let changedAt = 0;
     h.engine.play();
     await h.render([

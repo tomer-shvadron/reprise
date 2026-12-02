@@ -66,11 +66,22 @@ async function render(step: 'trainer' | 'microtask' | 'press') {
 
   const { sampler } = debugAudioEngine(services.audio.debug().engine);
   if (!sampler) throw new Error('the audio service is not running');
-  const onsets: { when: number; calledAt: number }[] = [];
+  const onsets: { when: number; due: number; calledAt: number; cancelled: boolean }[] = [];
   const noteOn = sampler.noteOn.bind(sampler);
   vi.spyOn(sampler, 'noteOn').mockImplementation((id, request) => {
-    onsets.push({ when: request.when, calledAt: context.currentTime });
+    onsets.push({
+      when: request.when,
+      due: request.due ?? request.when,
+      calledAt: context.currentTime,
+      cancelled: false,
+    });
     return noteOn(id, request);
+  });
+  // A re-plan takes back what is due at or after its cut (#547): those onsets are not heard.
+  const cancelFrom = sampler.cancelFrom.bind(sampler);
+  vi.spyOn(sampler, 'cancelFrom').mockImplementation((when) => {
+    for (const onset of onsets) if (onset.due >= when) onset.cancelled = true;
+    cancelFrom(when);
   });
   const loops: { when: number; arrivedAt: number }[] = [];
   services.playback.subscribe((state, previous) => {
@@ -128,7 +139,7 @@ async function render(step: 'trainer' | 'microtask' | 'press') {
 
   const first = loops[0];
   if (!first) throw new Error('no loop event');
-  const whens = onsets.map((onset) => onset.when);
+  const whens = onsets.filter((onset) => !onset.cancelled).map((onset) => onset.when);
   return {
     first,
     onsets,
@@ -171,21 +182,23 @@ describe('the speed trainer on the real engine', () => {
     expect(atWrap.tempo).toEqual({ mode: 'percent', value: 100 });
     expect(atWrap.recorded).toBe(0);
     expect(status).not.toBe('idle');
-    // From the take-back's cursor on, the notes are at 100 percent again.
-    const settled = onsets
-      .map((onset) => onset.when)
-      .filter((when) => when > first.when + 0.6 && when < first.when + 1.4);
-    expect(settled.length).toBeGreaterThanOrEqual(2);
-    for (const gap of gaps(settled)) expect(gap).toBeCloseTo(0.5, 3);
+    // The take-back re-plans from the wrap (the ending pass already plays at 100 percent), so
+    // every note heard from the wrap on is at 100 percent again: the first pass's 0.25 s gaps,
+    // handed out for the wrap's start, were taken back.
+    const heard = onsets.filter((onset) => !onset.cancelled).map((onset) => onset.when);
+    const fromWrap = heard.filter((when) => when >= first.when - 1e-6 && when < first.when + 1.9);
+    expect(fromWrap[0]).toBeCloseTo(first.when, 3);
+    expect(fromWrap.length).toBeGreaterThanOrEqual(4);
+    for (const gap of gaps(fromWrap)) expect(gap).toBeCloseTo(0.5, 3);
+    expect(onsets.some((onset) => onset.cancelled)).toBe(true);
   });
 
-  it('would miss the boundary if the step ran after the notification, from a microtask', async () => {
-    const { after } = await render('microtask');
+  it('re-times the ending pass from the cut when the step runs after the notification, from a microtask', async () => {
+    const { before } = await render('microtask');
 
-    // The next pass was already scheduled at the old tempo, so its start is not at 200 percent. The
-    // miss is the part of one gap the cursor had already passed, which depends only on where the
-    // driver's ticks fall (1.09 ms at a 0.5 s window, 2.02 ms at 0.2 s). The trainer path lands on
-    // 0.25 to within rounding, so any bound above that tells the two apart at any phase.
-    expect(gaps(after).some((gap) => Math.abs(gap - 0.25) > 1e-6)).toBe(true);
+    // The step missed the boundary: the pass was already handed out at the old tempo. The re-plan
+    // (#547) re-times its tail from 50 ms on instead, so a gap in `before` is no longer 0.5: the
+    // trainer path keeps every gap of the ending pass at 0.5.
+    expect(gaps(before).some((gap) => Math.abs(gap - 0.5) > 1e-3)).toBe(true);
   });
 });

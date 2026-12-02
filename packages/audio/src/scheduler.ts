@@ -42,6 +42,23 @@ export interface Anchor {
 }
 
 /**
+ * The run's state over one stretch of handed-out time: from `anchor.time` until the next segment
+ * opens. The transport keeps one per anchor, so a re-plan can rewind the run to any point of what
+ * is already handed out without snapshots.
+ */
+export interface Segment {
+  anchor: Anchor;
+  /** The run's `runStartTick` while this segment is in effect. */
+  runStartTick: number;
+  /** The run's `loopPasses` while this segment is in effect. */
+  loopPasses: number;
+  /** The segment opens at a loop wrap the scheduler reached by playing (a `loop` crossing). */
+  wrap: boolean;
+  /** The playback tick the previous segment ended at: the loop end at a wrap, else the cursor. */
+  opensAfter: number;
+}
+
+/**
  * How ticks turn into seconds from an anchor on. `scaled`: context seconds per second of the
  * written tempo map (2 plays at half speed), so tempo automation still changes the speed.
  * `fixed`: every tick plays at one BPM, whatever the map says.
@@ -149,6 +166,8 @@ export interface Advanced {
   clicks: ScheduledClick[];
   /** Anchors this call started, in time order; the cursor follows them. */
   anchors: Anchor[];
+  /** The segment each of `anchors` opens, in the same order. */
+  segments: Segment[];
   /** Set when the loop wrapped; `advance` returns right after a wrap. */
   loop: LoopCrossing | undefined;
 }
@@ -266,6 +285,7 @@ export function advance(timeline: Timeline, run: Run, window: Window): Advanced 
   const wahs: ScheduledWah[] = [];
   const clicks: ScheduledClick[] = [];
   const anchors: Anchor[] = [];
+  const segments: Segment[] = [];
   let next = run;
 
   let countInNext = next.countInNext;
@@ -293,6 +313,7 @@ export function advance(timeline: Timeline, run: Run, window: Window): Advanced 
       const crossed = next.cursorTick <= limit + EPSILON;
       const wrapped: Anchor = { time: when, tick: loop.startTick, pace: anchor.pace };
       const loopPasses = crossed ? next.loopPasses + 1 : next.loopPasses;
+      const opensAfter = Math.max(next.cursorTick, limit);
       next = {
         ...next,
         anchor: wrapped,
@@ -301,6 +322,13 @@ export function advance(timeline: Timeline, run: Run, window: Window): Advanced 
         loopPasses,
       };
       anchors.push(wrapped);
+      segments.push({
+        anchor: wrapped,
+        runStartTick: loop.startTick,
+        loopPasses,
+        wrap: crossed,
+        opensAfter,
+      });
       if (crossed)
         return {
           run: next,
@@ -310,6 +338,7 @@ export function advance(timeline: Timeline, run: Run, window: Window): Advanced 
           wahs,
           clicks,
           anchors,
+          segments,
           loop: { pass: loopPasses, when },
         };
       continue;
@@ -389,7 +418,7 @@ export function advance(timeline: Timeline, run: Run, window: Window): Advanced 
     next = { ...next, cursorTick: target };
     if (target < limit) break;
   }
-  return { run: next, notes, mixes, hits, wahs, clicks, anchors, loop: undefined };
+  return { run: next, notes, mixes, hits, wahs, clicks, anchors, segments, loop: undefined };
 }
 
 /** The one mapping from a scheduled note to what the sink is sent, shared by playback and preview. */

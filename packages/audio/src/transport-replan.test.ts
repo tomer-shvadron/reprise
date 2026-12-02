@@ -1,0 +1,566 @@
+import { describe, expect, it } from 'vitest';
+
+import type { Score } from '@reprise/model';
+import { note, score } from '@reprise/model/testing';
+
+import { drive, manualTicker } from './offline-driver';
+import type { ManualTicker } from './offline-driver';
+import { RecordingSink } from './recording-sink';
+import type { RecordedNote } from './recording-sink';
+import { REPLAN_MARGIN } from './replan';
+import type { InstrumentSink } from './sink';
+import { createTransport } from './transport';
+import type { LoopEvent, Transport } from './transport';
+
+// The default look-ahead is never passed: the latency bounds below hold under it (#547).
+const SAMPLE_RATE = 44_100;
+const LATENCY = 0.1;
+const SIXTEENTH = 0.125;
+const BAR = 2;
+const NOTES = 64;
+/** The scheduler's tick: 1024 frames, about 23 ms, close to the engine's 25 ms timer. */
+const TICK = 1024 / SAMPLE_RATE;
+
+/** 4 bars of sixteenths at 120 BPM; the fret is the note's index in its bar. */
+function sixteenths(bars = 4, extra?: (index: number) => object): Score {
+  let builder = score().tempo(120).track('guitar');
+  for (let bar = 0; bar < bars; bar++) {
+    builder = builder.bar();
+    for (let i = 0; i < 16; i++) {
+      builder = builder.beat('16', [note(1, i % 12)], extra?.(bar * 16 + i));
+    }
+  }
+  return builder.build();
+}
+
+interface Rig {
+  context: OfflineAudioContext;
+  sink: RecordingSink;
+  transport: Transport;
+  scheduler: ManualTicker;
+  loops: LoopEvent[];
+  wraps: number[];
+}
+
+function rig(
+  song: Score,
+  seconds: number,
+  options: { replan?: boolean; plain?: boolean; scheduler?: ManualTicker } = {},
+): Rig {
+  const context = new OfflineAudioContext({
+    numberOfChannels: 1,
+    length: Math.ceil(seconds * SAMPLE_RATE),
+    sampleRate: SAMPLE_RATE,
+  });
+  const sink = new RecordingSink(context);
+  const scheduler = options.scheduler ?? manualTicker();
+  const wraps: number[] = [];
+  // A sink with no `cancelFrom`: a transport over it falls back to the cursor behaviour.
+  const plain: InstrumentSink = {
+    noteOn: (event) => {
+      sink.noteOn(event);
+    },
+    mix: (event) => {
+      sink.mix(event);
+    },
+    hit: (event) => {
+      sink.hit(event);
+    },
+    wah: (event) => {
+      sink.wah(event);
+    },
+    allNotesOff: (when) => {
+      sink.allNotesOff(when);
+    },
+  };
+  const transport = createTransport({
+    context,
+    sink: options.plain ? plain : sink,
+    metronome: sink,
+    countIn: sink,
+    scheduler: scheduler.ticker,
+    frames: manualTicker().ticker,
+    startLatency: LATENCY,
+    ...(options.replan !== undefined && { replan: options.replan }),
+    onWrap: (when) => wraps.push(when),
+  });
+  const loops: LoopEvent[] = [];
+  transport.on('loop', (loop) => loops.push(loop));
+  transport.load(song);
+  return { context, sink, transport, scheduler, loops, wraps };
+}
+
+const byWhen = (notes: readonly RecordedNote[]): RecordedNote[] =>
+  [...notes].sort((a, b) => a.when - b.when);
+const keyOf = (n: RecordedNote): string => `${String(n.playbackTick)}:${String(n.note.string)}`;
+const oldGrid = (index: number): number => LATENCY + index * SIXTEENTH;
+
+/** Every event heard once, none taken back that was due before the cut, none handed out late. */
+function expectNoLossNoDouble(sink: RecordingSink, count: number): void {
+  const heard = sink.heard().notes;
+  expect(heard).toHaveLength(count);
+  expect(new Set(heard.map(keyOf)).size).toBe(count);
+  const cut = sink.cuts.find((entry) => entry.kind === 'replan');
+  for (const n of sink.notes.filter((entry) => entry.cancelled)) {
+    expect(n.due).toBeGreaterThanOrEqual(cut?.when ?? Infinity);
+  }
+  const ordered = byWhen(heard);
+  for (const [index, n] of ordered.entries()) {
+    expect(n.when).toBeGreaterThanOrEqual(n.calledAt);
+    if (index > 0) expect(n.playbackTick).toBeGreaterThan(ordered[index - 1]?.playbackTick ?? -1);
+  }
+}
+
+describe('a tempo change re-plans what is handed out (#547)', () => {
+  it('is heard within 50 ms, on the new grid from the cut, with nothing lost or doubled', async () => {
+    const r = rig(sixteenths(), 20);
+    r.transport.setMetronome(true, 1);
+    r.transport.play();
+    let calledAt = 0;
+    await drive(r.context, {
+      tickers: [r.scheduler],
+      actions: [
+        {
+          at: 1,
+          run: () => {
+            calledAt = r.context.currentTime;
+            r.transport.setTempo('percent', 50);
+          },
+        },
+      ],
+    });
+    const cut = r.sink.cuts.find((entry) => entry.kind === 'replan');
+    if (!cut) throw new Error('no re-plan');
+    // The cut is the margin after the call, within a tick of rounding: heard within 50 ms.
+    expect(cut.when - calledAt).toBeGreaterThanOrEqual(REPLAN_MARGIN - 1e-9);
+    expect(cut.when - calledAt).toBeLessThan(REPLAN_MARGIN + 1e-3);
+    expectNoLossNoDouble(r.sink, NOTES);
+    for (const n of byWhen(r.sink.heard().notes)) {
+      const index = Math.round(n.playbackTick / 240);
+      const old = oldGrid(index);
+      if (n.due < cut.when) expect(n.when).toBeCloseTo(old, 6);
+      else expect(n.when).toBeCloseTo(cut.when + 2 * (old - cut.when), 6);
+    }
+    // The click at 1.6 s is the first the new pace moves: the one before the cut is on the old grid.
+    const clicks = r.sink.heard().clicks.map((click) => click.when);
+    expect(clicks).toHaveLength(16);
+    for (const when of clicks) {
+      if (when < cut.when) expect((when - LATENCY) % 0.5).toBeCloseTo(0, 6);
+    }
+  });
+
+  it('an event exactly at the cut is heard once', async () => {
+    // 48 kHz so the cut (call + 50 ms) lands on a frame that is a sixteenth: 4800 + 6000 * 6.
+    const rate = 48_000;
+    const context = new OfflineAudioContext({
+      numberOfChannels: 1,
+      length: 20 * rate,
+      sampleRate: rate,
+    });
+    const sink = new RecordingSink(context);
+    const scheduler = manualTicker();
+    const transport = createTransport({
+      context,
+      sink,
+      metronome: sink,
+      countIn: sink,
+      scheduler: scheduler.ticker,
+      frames: manualTicker().ticker,
+      startLatency: LATENCY,
+    });
+    transport.load(sixteenths());
+    transport.play();
+    await drive(context, {
+      step: 1280,
+      tickers: [scheduler],
+      actions: [
+        {
+          at: 38_400 / rate,
+          run: () => {
+            transport.setTempo('percent', 50);
+          },
+        },
+      ],
+    });
+    const cut = sink.cuts.find((entry) => entry.kind === 'replan');
+    expect(cut?.when).toBeCloseTo(oldGrid(6), 9);
+    expect(sink.heard().notes.filter((n) => n.playbackTick === 6 * 240)).toHaveLength(1);
+    expect(sink.heard().notes).toHaveLength(NOTES);
+  });
+
+  it('keeps a graced beat whose due is before the cut and re-sends its mix, golpe and wah', async () => {
+    const song = score()
+      .tempo(120)
+      .track('guitar')
+      .bar()
+      .beat('4', [note(1, 0)])
+      .beat('4', [note(1, 1)])
+      .beat('4', [note(1, 5)], {
+        grace: [{ duration: 16, before: true, notes: [note(1, 3)] }],
+        effects: { golpe: 'thumb', wah: 'closed' },
+        mix: { volume: { value: 90 } },
+      })
+      .beat('4', [note(1, 2)])
+      .build();
+    const r = rig(song, 20);
+    r.transport.play();
+    let calledAt = 0;
+    await drive(r.context, {
+      step: 128,
+      tickers: [r.scheduler],
+      actions: [
+        {
+          at: 0.97,
+          run: () => {
+            calledAt = r.context.currentTime;
+            r.transport.setTempo('percent', 50);
+          },
+        },
+      ],
+    });
+    const cut = r.sink.cuts.find((entry) => entry.kind === 'replan');
+    if (!cut) throw new Error('no re-plan');
+    const onset = LATENCY + 1;
+    // Precondition: the cut falls between the graced beat's due time and its onset.
+    expect(cut.when).toBeGreaterThan(onset - SIXTEENTH);
+    expect(cut.when).toBeLessThan(onset);
+    expect(calledAt).toBeLessThan(onset);
+    const graced = r.sink.notes.filter((n) => n.beatIndex === 2);
+    expect(graced.every((n) => !n.cancelled)).toBe(true);
+    expect(graced.map((n) => n.when)).toEqual(graced.map(() => onset));
+    // Its mix and golpe sit at the onset, after the cut: taken back and sent once more, on the
+    // new pace, while the note keeps its old time.
+    const moved = cut.when + 2 * (onset - cut.when);
+    for (const events of [r.sink.heard().mixes, r.sink.heard().hits]) {
+      expect(events).toHaveLength(1);
+      expect(events[0]?.when).toBeCloseTo(moved, 6);
+    }
+    // The wah change is due a grace lead before the beat, before the cut: kept. The "off" on the
+    // next note is after it: sent once more, moved like the rest.
+    const wahs = r.sink.heard().wahs.filter((wah) => !wah.restore);
+    expect(wahs.map((wah) => wah.playbackTick)).toEqual([1680, 2880]);
+    expect(wahs[0]?.when).toBeCloseTo(onset - SIXTEENTH, 6);
+    expect(wahs[1]?.when).toBeCloseTo(cut.when + 2 * (LATENCY + 1.5 - cut.when), 6);
+  });
+
+  it('a series of changes re-plans at most once per 100 ms and ends on the last value', async () => {
+    const r = rig(sixteenths(), 20);
+    r.transport.play();
+    const actions = Array.from({ length: 40 }, (_, i) => ({
+      at: 1 + i * 0.01,
+      run: () => {
+        r.transport.setTempo('percent', 100 - i);
+      },
+    }));
+    await drive(r.context, { tickers: [r.scheduler], actions });
+    const cuts = r.sink.cuts.filter((entry) => entry.kind === 'replan');
+    expect(cuts.length).toBeGreaterThan(0);
+    expect(cuts.length).toBeLessThanOrEqual(6);
+    expectNoLossNoDouble(r.sink, NOTES);
+    const ordered = byWhen(r.sink.heard().notes);
+    const tail = ordered.slice(-8);
+    for (const [index, n] of tail.entries()) {
+      if (index > 0) {
+        expect(n.when - (tail[index - 1]?.when ?? 0)).toBeCloseTo(SIXTEENTH * (100 / 61), 6);
+      }
+    }
+  });
+
+  it('a re-plan right after a stall still protects against the next one', async () => {
+    const r = rig(sixteenths(), 20);
+    r.transport.play();
+    let blocked = false;
+    const gate = {
+      ticker: () => () => undefined,
+      active: 0,
+      fire: () => {
+        if (!blocked) r.scheduler.fire();
+      },
+    };
+    await drive(r.context, {
+      tickers: [gate],
+      actions: [
+        {
+          at: 1,
+          run: () => {
+            r.transport.setTempo('percent', 50);
+          },
+        },
+        // The re-plan refilled a full window; a 450 ms stall right after it loses and delays nothing.
+        { at: 1 + TICK, run: () => (blocked = true) },
+        { at: 1 + TICK + 0.45, run: () => (blocked = false) },
+      ],
+    });
+    expectNoLossNoDouble(r.sink, NOTES);
+    for (const n of r.sink.heard().notes) expect(n.when).toBeGreaterThanOrEqual(n.calledAt);
+  });
+});
+
+describe('a loop change re-plans what is handed out (#547)', () => {
+  it('the new loop end inside the window is heard as a wrap at that end', async () => {
+    const song = sixteenths();
+    const first = song.masterBars[0];
+    if (!first) throw new Error('no bar');
+    const r = rig(song, 20);
+    r.transport.play();
+    await drive(r.context, {
+      tickers: [r.scheduler],
+      actions: [
+        {
+          at: 1.8,
+          run: () => {
+            r.transport.setLoop({ startBar: first.id, endBar: first.id });
+          },
+        },
+      ],
+    });
+    const end = LATENCY + BAR;
+    const heard = byWhen(r.sink.heard().notes);
+    // Nothing of bar 1 is heard past the end of bar 0 on the first pass: the loop wrapped there.
+    expect(heard.filter((n) => n.masterBarIndex === 1)).toHaveLength(0);
+    const after = heard.filter((n) => n.when >= end - 1e-9);
+    expect(after[0]?.when).toBeCloseTo(end, 6);
+    expect(after.every((n) => n.masterBarIndex === 0)).toBe(true);
+    const firstPass = heard.filter((n) => n.when < end - 1e-9);
+    expect(firstPass).toHaveLength(16);
+    expect(new Set(firstPass.map(keyOf)).size).toBe(16);
+  });
+
+  it('a loop whose end is already behind jumps back within 50 ms', async () => {
+    const song = sixteenths();
+    const first = song.masterBars[0];
+    if (!first) throw new Error('no bar');
+    const r = rig(song, 20);
+    r.transport.play();
+    let calledAt = 0;
+    await drive(r.context, {
+      tickers: [r.scheduler],
+      actions: [
+        {
+          at: 2.5,
+          run: () => {
+            calledAt = r.context.currentTime;
+            r.transport.setLoop({ startBar: first.id, endBar: first.id });
+          },
+        },
+      ],
+    });
+    const cut = r.sink.cuts.find((entry) => entry.kind === 'replan');
+    if (!cut) throw new Error('no re-plan');
+    expect(cut.when - calledAt).toBeLessThan(REPLAN_MARGIN + 1e-3);
+    const back = byWhen(r.sink.heard().notes).find(
+      (n) => n.masterBarIndex === 0 && n.when >= calledAt,
+    );
+    expect(back?.when).toBeCloseTo(cut.when, 6);
+    expect(r.sink.heard().notes.some((n) => n.when > cut.when && n.masterBarIndex === 1)).toBe(
+      false,
+    );
+  });
+
+  it('clearing the loop continues past the old end instead of wrapping', async () => {
+    const song = sixteenths();
+    const first = song.masterBars[0];
+    if (!first) throw new Error('no bar');
+    const r = rig(song, 20);
+    r.transport.setLoop({ startBar: first.id, endBar: first.id });
+    r.transport.play();
+    await drive(r.context, {
+      tickers: [r.scheduler],
+      actions: [
+        {
+          at: 1.8,
+          run: () => {
+            r.transport.setLoop(undefined);
+          },
+        },
+      ],
+    });
+    const heard = byWhen(r.sink.heard().notes);
+    expect(heard).toHaveLength(NOTES);
+    expect(new Set(heard.map(keyOf)).size).toBe(NOTES);
+    expect(heard.map((n) => n.masterBarIndex)).toEqual(heard.map((_, i) => Math.floor(i / 16)));
+  });
+});
+
+describe('metronome on (#547)', () => {
+  it('hears a click for every beat from 50 ms on, and touches no note', async () => {
+    const r = rig(sixteenths(), 12);
+    r.transport.play();
+    let calledAt = 0;
+    await drive(r.context, {
+      tickers: [r.scheduler],
+      actions: [
+        {
+          at: 1,
+          run: () => {
+            calledAt = r.context.currentTime;
+            r.transport.setMetronome(true, 1);
+          },
+        },
+      ],
+    });
+    const whens = r.sink.heard().clicks.map((click) => click.when);
+    const first = whens[0];
+    // Beats are on 0.1 + 0.5k; the first heard is the first one due 50 ms after the call.
+    expect(first).toBeGreaterThanOrEqual(calledAt + REPLAN_MARGIN);
+    expect(first).toBeLessThan(calledAt + REPLAN_MARGIN + 0.5);
+    for (const [index, when] of whens.entries()) {
+      expect(when).toBeCloseTo((first ?? 0) + index * 0.5, 6);
+    }
+    expect(r.sink.cuts.filter((entry) => entry.kind !== 'notes')).toHaveLength(0);
+    expectNoLossNoDouble(r.sink, NOTES);
+  });
+});
+
+describe('the speed trainer around a wrap (#547)', () => {
+  function loopRig(replan?: boolean) {
+    const song = sixteenths();
+    const bar = song.masterBars[1];
+    if (!bar) throw new Error('no bar');
+    const r = rig(song, 14, replan === undefined ? {} : { replan });
+    r.transport.setLoop({ startBar: bar.id, endBar: bar.id });
+    return r;
+  }
+
+  it('a step set inside the loop handler applies exactly at the wrap', async () => {
+    const r = loopRig();
+    r.transport.on('loop', (loop) => {
+      if (loop.pass === 1) r.transport.setTempo('percent', 50);
+    });
+    r.transport.play();
+    await drive(r.context, { tickers: [r.scheduler], actions: [] });
+    const wrap = r.loops[0]?.when ?? 0;
+    expect(r.sink.cuts.filter((entry) => entry.kind === 'replan')).toHaveLength(0);
+    const second = byWhen(r.sink.notes)
+      .filter((n) => n.when >= wrap - 1e-9)
+      .slice(0, 4);
+    expect(second.map((n) => n.when)).toEqual(
+      [0, 1, 2, 3].map((i) => expect.closeTo(wrap + i * 2 * SIXTEENTH, 6) as number),
+    );
+  });
+
+  it('a take-back before the wrap re-plans the next pass at the old tempo and keeps one loop event', async () => {
+    const r = loopRig();
+    r.transport.on('loop', (loop) => {
+      if (loop.pass === 1) r.transport.setTempo('percent', 50);
+    });
+    r.transport.play();
+    await drive(r.context, {
+      tickers: [r.scheduler],
+      // The loop wraps at 2.1 s and the step goes out with the event, at 1.6 s: the take-back
+      // comes 0.3 s before the wrap, outside the handler.
+      actions: [
+        {
+          at: LATENCY + BAR - 0.3,
+          run: () => {
+            r.transport.setTempo('percent', 100);
+          },
+        },
+      ],
+    });
+    const wrap = LATENCY + BAR;
+    expect(r.loops.filter((loop) => loop.pass === 1)).toHaveLength(1);
+    const cut = r.sink.cuts.find((entry) => entry.kind === 'replan');
+    expect(cut?.when).toBeCloseTo(wrap, 6);
+    // The engine's baseline reset at the wrap ran again after the cancel took it back.
+    expect(r.wraps.filter((when) => Math.abs(when - wrap) < 1e-6).length).toBeGreaterThanOrEqual(2);
+    const next = byWhen(r.sink.heard().notes)
+      .filter((n) => n.when >= wrap - 1e-9)
+      .slice(0, 16);
+    for (const [i, n] of next.entries()) expect(n.when).toBeCloseTo(wrap + i * SIXTEENTH, 6);
+  });
+
+  it('a tempo set across a handed-out wrap does not repeat the loop event', async () => {
+    const r = loopRig();
+    r.transport.play();
+    await drive(r.context, {
+      tickers: [r.scheduler],
+      // The wrap at 4.1 s is handed out from 3.6 s.
+      actions: [
+        {
+          at: 3.75,
+          run: () => {
+            r.transport.setTempo('percent', 80);
+          },
+        },
+      ],
+    });
+    const passes = r.loops.map((loop) => loop.pass);
+    expect(new Set(passes).size).toBe(passes.length);
+    expect(r.sink.cuts.some((entry) => entry.kind === 'replan')).toBe(true);
+  });
+});
+
+describe('without a re-plan (#547)', () => {
+  const actions = (t: Transport) => [
+    {
+      at: 1,
+      run: () => {
+        t.setTempo('percent', 50);
+      },
+    },
+  ];
+
+  async function record(options: { replan?: boolean; plain?: boolean }) {
+    const own = rig(sixteenths(), 20, options);
+    own.transport.setMetronome(true, 1);
+    own.transport.play();
+    await drive(own.context, { tickers: [own.scheduler], actions: actions(own.transport) });
+    return own.sink.notes.map((n) => [n.when, n.playbackTick, n.calledAt]);
+  }
+
+  it('replan: false and a sink without cancelFrom give the same output', async () => {
+    const off = await record({ replan: false });
+    const plain = await record({ plain: true });
+    expect(plain).toEqual(off);
+    // And it is the cursor behaviour: the change is heard after the look-ahead, not within 50 ms.
+    const on = await record({});
+    expect(on).not.toEqual(off);
+  });
+});
+
+describe('a tempo change during the count-in (#547)', () => {
+  it('leaves the count-in alone and starts the song at the new tempo where it ends', async () => {
+    const context = new OfflineAudioContext({
+      numberOfChannels: 1,
+      length: 20 * SAMPLE_RATE,
+      sampleRate: SAMPLE_RATE,
+    });
+    const sink = new RecordingSink(context);
+    const countIn = new RecordingSink(context);
+    const scheduler = manualTicker();
+    const transport = createTransport({
+      context,
+      sink,
+      metronome: sink,
+      countIn,
+      scheduler: scheduler.ticker,
+      frames: manualTicker().ticker,
+      startLatency: LATENCY,
+    });
+    transport.load(sixteenths());
+    transport.setCountIn(true);
+    transport.play();
+    await drive(context, {
+      tickers: [scheduler],
+      actions: [
+        {
+          at: 0.6,
+          run: () => {
+            transport.setTempo('percent', 50);
+          },
+        },
+      ],
+    });
+    // One bar of 4 clicks at the old tempo, none taken back.
+    expect(countIn.clicks.map((click) => click.when)).toEqual(
+      [0, 1, 2, 3].map((beat) => expect.closeTo(LATENCY + beat * 0.5, 6) as number),
+    );
+    expect(countIn.clicks.every((click) => !click.cancelled)).toBe(true);
+    // The song starts where the count-in ends, at the new tempo.
+    const heard = byWhen(sink.heard().notes);
+    expect(heard).toHaveLength(NOTES);
+    expect(heard[0]?.when).toBeCloseTo(LATENCY + 2, 6);
+    expect(heard[1]?.when).toBeCloseTo(LATENCY + 2 + 2 * SIXTEENTH, 6);
+  });
+});
