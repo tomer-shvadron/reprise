@@ -2,6 +2,8 @@
 
 Serial, done by the lead. **Order (owner, 2026-11-20):** phase 5 ([phase-5-owner-picks.md](phase-5-owner-picks.md)) lands first, then WP-100 audits the finished UI, then the release candidate is cut, then WP-103 takes its final measurement on that candidate, then WP-104. WP-101 (#312) is the shortcut map the phase 5 layout builds on and runs in wave 1 of phase 5; it keeps its Release milestone and `phase:4` label. WP-102 is not affected.
 
+**Note, 2026-12-02:** the owner dropped the release candidate tag for v1.0.0 ("skip the RC, go"). The steps the candidate gave are kept without a tag: a hand run of `release.yml` on `main` builds and smokes both installers, the owner tries the Mac build from that run, WP-103 measures `main` at the commit the hand run packaged (#541 pick 51), then `v1.0.0` is tagged. Where the work packages below say "release candidate", read that hand run. [release.md](../reference/release.md) describes the path and keeps `-rc.N` as an optional step.
+
 Exit condition: v1 tagged, macOS and Windows installers attached to a GitHub Release, the light theme audited, the shortcut map complete.
 
 ---
