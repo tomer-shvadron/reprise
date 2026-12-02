@@ -48,6 +48,14 @@ describe('mixPlan', () => {
     expect(aheadChanges(plan)).toEqual([2 * BAR]);
   });
 
+  it('clamps the playhead to what was handed out when the cursor stalled behind now', () => {
+    // Only the first second (1920 ticks) was handed out, but the clock is at 5 s: the changes of
+    // bars 1 and 2 were never reached.
+    const plan = mixPlan(line, [segment(0, 0, fast)], 1920, 5);
+    expect(plan.settled).toEqual([]);
+    expect(plan.ahead).toEqual([]);
+  });
+
   it('has a change exactly at the playhead in ahead once', () => {
     const plan = mixPlan(line, [segment(0, 0, fast)], 3 * BAR, 4);
     expect(ticks(plan.settled)).toEqual([BAR]);
