@@ -43,12 +43,13 @@ export function status(budget: ResolvedBudget, outcome: Outcome | undefined): st
   return retried ? 'pass (retried)' : 'pass';
 }
 
-function row(budget: ResolvedBudget, outcome: Outcome | undefined): Row {
+export function row(budget: ResolvedBudget, outcome: Outcome | undefined): Row {
   const measured = budget.assertedBy.kind === 'bench';
   return [
     budget.metric,
     amount(budget.value, budget.unit),
-    measured ? amount(budget.threshold, budget.unit) : '-',
+    // 9 × 3.4 is 30.599999999999998 in floating point; one decimal is what the table reads in.
+    measured ? amount(Number(budget.threshold.toFixed(1)), budget.unit) : '-',
     outcome?.result ? amount(outcome.result.measured, budget.unit) : '-',
     status(budget, outcome),
   ];
