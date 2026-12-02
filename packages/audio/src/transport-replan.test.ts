@@ -379,6 +379,214 @@ describe('a loop change re-plans what is handed out (#547)', () => {
     expect(heard).toHaveLength(NOTES);
     expect(new Set(heard.map(keyOf)).size).toBe(NOTES);
     expect(heard.map((n) => n.masterBarIndex)).toEqual(heard.map((_, i) => Math.floor(i / 16)));
+    // The wrap at 2.1 s went out (event and baseline reset) at 1.6 s; nothing follows the call.
+    expect(r.loops.map((loop) => loop.pass)).toEqual([1]);
+    expect(r.wraps).toHaveLength(1);
+  });
+
+  /** Two-bar passes' worth of sixteenths with the loop already over `bars`. */
+  function loopRigOver(first: number, last: number, seconds = 20) {
+    const song = sixteenths();
+    const start = song.masterBars[first];
+    const end = song.masterBars[last];
+    if (!start || !end) throw new Error('no bar');
+    const r = rig(song, seconds);
+    r.transport.setLoop({ startBar: start.id, endBar: end.id });
+    return { r, song };
+  }
+  const barsOf = (song: Score, first: number, last: number) => {
+    const start = song.masterBars[first];
+    const end = song.masterBars[last];
+    if (!start || !end) throw new Error('no bar');
+    return { startBar: start.id, endBar: end.id };
+  };
+
+  it('a loop lengthened while its wrap is handed out is cut at the old end and wraps at the new one', async () => {
+    const { r, song } = loopRigOver(0, 0);
+    r.transport.play();
+    await drive(r.context, {
+      tickers: [r.scheduler],
+      // The wrap at 2.1 s is handed out from 1.6 s, its event already fired.
+      actions: [
+        {
+          at: 1.7,
+          run: () => {
+            r.transport.setLoop(barsOf(song, 0, 1));
+          },
+        },
+      ],
+    });
+    const oldEnd = LATENCY + BAR;
+    const newEnd = LATENCY + 2 * BAR;
+    // The old wrap's event fired before the change; the new end's is the next, from the re-armed count.
+    expect(r.loops.map((loop) => loop.pass).slice(0, 3)).toEqual([1, 1, 2]);
+    expect(r.loops[1]?.when).toBeCloseTo(newEnd, 6);
+    // One reset at the old end (taken back with the cut), then one at each wrap of the new loop.
+    expect(r.wraps.filter((when) => Math.abs(when - oldEnd) < 1e-6)).toHaveLength(1);
+    expect(r.wraps.filter((when) => Math.abs(when - newEnd) < 1e-6)).toHaveLength(1);
+    // The bar after the old end is heard whole, once.
+    const second = r.sink.heard().notes.filter((n) => n.masterBarIndex === 1 && n.when < newEnd);
+    expect(second).toHaveLength(16);
+    expect(new Set(second.map(keyOf)).size).toBe(16);
+  });
+
+  it('a loop whose start moves with the same end keeps the wrap, re-armed once', async () => {
+    const { r, song } = loopRigOver(1, 1);
+    r.transport.play();
+    await drive(r.context, {
+      tickers: [r.scheduler],
+      actions: [
+        {
+          at: 1.7,
+          run: () => {
+            r.transport.setLoop(barsOf(song, 0, 1));
+          },
+        },
+      ],
+    });
+    const wrap = LATENCY + BAR;
+    // The cut at the old end re-crosses the same wrap: its reset ran once before the cut and once
+    // after it, so once in effect; the event is re-armed for the new loop.
+    expect(r.wraps.filter((when) => Math.abs(when - wrap) < 1e-6)).toHaveLength(2);
+    expect(r.loops.slice(0, 2).map((loop) => loop.pass)).toEqual([1, 1]);
+    // The next pass starts at the new loop's first bar at the same time.
+    const next = byWhen(r.sink.heard().notes).filter((n) => n.when >= wrap - 1e-9);
+    expect(next[0]?.when).toBeCloseTo(wrap, 6);
+    expect(next[0]?.masterBarIndex).toBe(0);
+  });
+
+  it('a tempo cut just after a handed-out wrap neither re-runs the reset nor repeats the event', async () => {
+    const { r } = loopRigOver(0, 0);
+    r.transport.play();
+    let calledAt = 0;
+    await drive(r.context, {
+      tickers: [r.scheduler],
+      actions: [
+        {
+          at: LATENCY + BAR + 0.05,
+          run: () => {
+            calledAt = r.context.currentTime;
+            r.transport.setTempo('percent', 50);
+          },
+        },
+      ],
+    });
+    const wrap = LATENCY + BAR;
+    const cut = r.sink.cuts.find((entry) => entry.kind === 'replan');
+    expect(cut?.when).toBeGreaterThan(wrap + 0.05);
+    expect(calledAt).toBeGreaterThan(wrap);
+    expect(r.wraps.filter((when) => Math.abs(when - wrap) < 1e-6)).toHaveLength(1);
+    expect(r.loops.filter((loop) => loop.pass === 1)).toHaveLength(1);
+  });
+
+  it('a change that finds nothing to change does not start the throttle', async () => {
+    const r = rig(sixteenths(), 20);
+    r.transport.play();
+    let calledAt = 0;
+    await drive(r.context, {
+      tickers: [r.scheduler],
+      actions: [
+        {
+          at: 1,
+          run: () => {
+            r.transport.setTempo('percent', 100);
+          },
+        },
+        {
+          at: 1 + 2 * TICK,
+          run: () => {
+            calledAt = r.context.currentTime;
+            r.transport.setTempo('percent', 50);
+          },
+        },
+      ],
+    });
+    // Straight away, not on a trailing re-plan 100 ms after the first call.
+    const cuts = r.sink.cuts.filter((entry) => entry.kind === 'replan');
+    expect(cuts).toHaveLength(1);
+    expect(cuts[0]?.calledAt).toBeCloseTo(calledAt, 9);
+  });
+
+  it('a loop change inside the throttle does not leave its re-arm behind a seek', async () => {
+    // The sequence of `seekToBar`: the loop turns off or changes, then the playhead seeks. A
+    // re-plan that cuts before a handed-out wrap in the new run must not emit its pass again.
+    const { r, song } = loopRigOver(0, 0, 14);
+    r.transport.play();
+    await drive(r.context, {
+      tickers: [r.scheduler],
+      actions: [
+        {
+          at: 1,
+          run: () => {
+            r.transport.setTempo('percent', 90);
+          },
+        },
+        {
+          at: 1.02,
+          run: () => {
+            r.transport.setLoop(barsOf(song, 1, 2));
+          },
+        },
+        {
+          at: 1.04,
+          run: () => {
+            r.transport.seek(3840);
+          },
+        },
+        // The pass of bars 2 and 3 at 90 percent ends at about 5.5 s; its wrap is handed out from
+        // 5.0 s, and this tempo change re-plans across it.
+        {
+          at: 5.2,
+          run: () => {
+            r.transport.setTempo('percent', 80);
+          },
+        },
+      ],
+    });
+    const passes = r.loops.map((loop) => loop.pass);
+    expect(passes.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(passes).size).toBe(passes.length);
+  });
+});
+
+describe('a tie crossing the old loop end (#547)', () => {
+  it('is cut at the old end when the loop is cleared, and its continuation is not struck again', async () => {
+    // Bar 1 ends on a note tied into bar 2's first beat; the loop is bar 1 alone, so the note was
+    // handed out clipped to the loop end.
+    let builder = score().tempo(120).track('guitar').bar();
+    for (let beat = 0; beat < 3; beat++) builder = builder.beat('4', [note(1, beat)]);
+    builder = builder
+      .beat('4', [note(1, 5)])
+      .bar()
+      .beat('4', [note(1, 5, { tie: true })]);
+    for (let beat = 0; beat < 3; beat++) builder = builder.beat('4', [note(1, beat)]);
+    const song = builder.build();
+    const first = song.masterBars[0];
+    if (!first) throw new Error('no bar');
+    const r = rig(song, 20);
+    r.transport.setLoop({ startBar: first.id, endBar: first.id });
+    r.transport.play();
+    await drive(r.context, {
+      tickers: [r.scheduler],
+      // The origin is out from 1.1 s; the loop is cleared in the last half second of the pass.
+      actions: [
+        {
+          at: 1.7,
+          run: () => {
+            r.transport.setLoop(undefined);
+          },
+        },
+      ],
+    });
+    const origins = r.sink.heard().notes.filter((n) => n.masterBarIndex === 0 && n.beatIndex === 3);
+    expect(origins).toHaveLength(1);
+    // Clipped at the old loop end: one beat, where the tie would have made it two.
+    expect(origins[0]?.durationTicks).toBe(960);
+    // The continuation is not an onset: the note stops at the barline instead of being struck again.
+    const struck = r.sink.heard().notes.filter((n) => n.masterBarIndex === 1 && n.beatIndex === 0);
+    expect(struck).toHaveLength(0);
+    // The beats after it play on.
+    expect(r.sink.heard().notes.filter((n) => n.masterBarIndex === 1)).toHaveLength(3);
   });
 });
 
@@ -463,7 +671,7 @@ describe('the speed trainer around a wrap (#547)', () => {
     const cut = r.sink.cuts.find((entry) => entry.kind === 'replan');
     expect(cut?.when).toBeCloseTo(wrap, 6);
     // The engine's baseline reset at the wrap ran again after the cancel took it back.
-    expect(r.wraps.filter((when) => Math.abs(when - wrap) < 1e-6).length).toBeGreaterThanOrEqual(2);
+    expect(r.wraps.filter((when) => Math.abs(when - wrap) < 1e-6)).toHaveLength(2);
     const next = byWhen(r.sink.heard().notes)
       .filter((n) => n.when >= wrap - 1e-9)
       .slice(0, 16);

@@ -249,6 +249,7 @@ export function createTransport(options: TransportOptions): Transport {
     run = undefined;
     segments = [];
     replanPending = false;
+    loopRearm = false;
   }
 
   function finish(): void {
@@ -260,6 +261,10 @@ export function createTransport(options: TransportOptions): Transport {
 
   function pump(): void {
     if (!run || !timeline) return;
+    // Every pump, not only a frame: in a hidden window there are no frames, and a segment per
+    // wrap or step would otherwise pile up for every re-plan to walk. What is left is the stretch
+    // in effect at now and the window ahead of it, at most a look-ahead's worth of wraps.
+    anchorAt(context.currentTime);
     if (replanPending && context.currentTime - lastReplanAt >= REPLAN_THROTTLE) {
       replan();
       return;
@@ -325,6 +330,11 @@ export function createTransport(options: TransportOptions): Transport {
     return replanOn && (!metronomeOn || typeof metronome.cancelClicksFrom === 'function');
   }
 
+  function sameLoop(a: TickRange | undefined, b: TickRange | undefined): boolean {
+    if (!a || !b) return a === b;
+    return a.startTick === b.startTick && a.endTick === b.endTick;
+  }
+
   /** The legacy change: a new anchor at the cursor, so what is handed out keeps its time. */
   function retimeAtCursor(): void {
     if (!run || !timeline) return;
@@ -349,7 +359,6 @@ export function createTransport(options: TransportOptions): Transport {
     if (!run || !timeline) return;
     const now = context.currentTime;
     replanPending = false;
-    lastReplanAt = now;
     const d0 = now + REPLAN_MARGIN;
     const pieces = piecesAfter(timeline, segments, run.cursorTick, d0);
     const loopChange = loopCut(
@@ -380,6 +389,8 @@ export function createTransport(options: TransportOptions): Transport {
     }
     const segment = segments[cut.index];
     if (!segment) return;
+    // Only a re-plan that cut starts the throttle: one that found nothing to change costs nothing.
+    lastReplanAt = now;
     // Nothing before `cut.time` is touched; a note sounding at it keeps its release.
     sink.cancelFrom?.(cut.time);
     metronome.cancelClicksFrom?.(cut.time);
@@ -438,6 +449,7 @@ export function createTransport(options: TransportOptions): Transport {
     ];
     emittedPass = 0;
     replanPending = false;
+    loopRearm = false;
     runStart = run.anchor.time;
     cancelScheduler ??= schedulerTicker(pump);
     cancelFrames ??= frames(frame);
@@ -580,6 +592,7 @@ export function createTransport(options: TransportOptions): Transport {
     },
 
     setLoop(range) {
+      const before = loop;
       loopBars = range;
       if (!range) loop = undefined;
       else if (timeline) loop = loopRange(timeline, range, currentTick());
@@ -588,7 +601,9 @@ export function createTransport(options: TransportOptions): Transport {
       const legacy = (): void => {
         if (run) run = withLoop(run, loop);
       };
-      if (!canReplan() || inLoopHandler) {
+      // The same range again re-plans nothing and does not re-arm the `loop` event.
+      const changed = !sameLoop(before, loop);
+      if (!canReplan() || inLoopHandler || !changed) {
         run = withLoop(cursor, loop);
         return;
       }
