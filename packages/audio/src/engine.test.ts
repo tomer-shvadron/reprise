@@ -2283,7 +2283,7 @@ describe('a channel volume or pan edit during playback (#547, part B2)', () => {
           bar === 1 && beat === 0 ? { mix: { volume: { value: 20, duration: 4 } } } : {},
       });
       const id = trackOf(song);
-      const { engine, render } = await setup({ seconds: 4 });
+      const { engine, render } = await setup({ seconds: 4.4 });
       await engine.load(song, GM);
       engine.play();
       const buffer = await render([
@@ -2304,6 +2304,13 @@ describe('a channel volume or pan edit during playback (#547, part B2)', () => {
       // The first note of the glide begins from the edited level (60), not the old one (100).
       const expected = gain(60) / gain(100);
       expect(atStart / before).toBeLessThan(expected * 1.3);
+      expect(atStart / before).toBeGreaterThan(expected * 0.7);
+      // And the glide still reaches its target: three quarters through it (at 3.5 s, the middle of
+      // this window at about 83%) the level is well down towards 20, not held at the edited 60.
+      const late = rms(buffer, START + 3.52, START + 3.8);
+      const lateGain = gain(60) + (gain(20) - gain(60)) * 0.83;
+      expect(late / before).toBeGreaterThan((lateGain / gain(100)) * 0.75);
+      expect(late / before).toBeLessThan((lateGain / gain(100)) * 1.25);
     });
   });
 });
