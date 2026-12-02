@@ -91,6 +91,10 @@ async function render(step: 'trainer' | 'microtask' | 'press') {
   });
 
   const trainer = createSpeedTrainer(services);
+  const published: { stepIndex: number; at: number }[] = [];
+  trainer.subscribe((state) => {
+    published.push({ stepIndex: state.stepIndex, at: context.currentTime });
+  });
   const recorded = vi.spyOn(services.practice.getState(), 'recordStep');
   if (step !== 'microtask') {
     trainer
@@ -144,6 +148,7 @@ async function render(step: 'trainer' | 'microtask' | 'press') {
     first,
     onsets,
     status: trainer.getState().status,
+    published,
     atWrap,
     before: whens.filter((when) => when < first.when - 1e-6),
     after: whens.filter((when) => when >= first.when - 1e-6),
@@ -171,6 +176,18 @@ describe('the speed trainer on the real engine', () => {
     expect(lead).toBeGreaterThan(0);
     expect(lead).toBeLessThanOrEqual(LOOKAHEAD + STEP + 1e-6);
     console.info(`speed trainer loop event lead: ${(lead * 1000).toFixed(1)} ms`);
+  });
+
+  it('publishes the step when the wrap is heard, not when the loop event arrives (#547)', async () => {
+    const { first, published } = await render('trainer');
+    const changed = published.find(
+      (entry, index) => entry.stepIndex !== published[index - 1]?.stepIndex && index > 0,
+    );
+    if (!changed) throw new Error('the step never changed');
+    expect(first.arrivedAt).toBeLessThan(first.when - 0.1);
+    // At the first frame after the wrap, within one driver step of it.
+    expect(changed.at).toBeGreaterThanOrEqual(first.when - 1e-6);
+    expect(changed.at).toBeLessThan(first.when + STEP + 1e-6);
   });
 
   it('takes a step back when the ending pass is marked missed before its wrap is heard', async () => {
@@ -312,5 +329,130 @@ describe('a user control that re-plans across a wrap, with the trainer running (
     // The pass judged at the event is recorded once, when the loop change settles it.
     expect(recordedCalls).toBe(1);
     expect(settings.tempo).toEqual({ mode: 'percent', value: 110 });
+  });
+});
+
+/**
+ * A stepDown ramp from 100 percent on the real engine (a pass of bar 2 is 2 s at 100, 4/3 s at 150),
+ * with "Missed pass" pressed `pressAt` seconds in: the onsets heard, with the loop events.
+ */
+async function takeBack(repsPerStep: number, pressAt: number, seconds: number) {
+  const scheduler = manualTicker();
+  const frames = manualTicker();
+  const context = new OfflineAudioContext({
+    numberOfChannels: 2,
+    length: Math.round(seconds * SAMPLE_RATE),
+    sampleRate: SAMPLE_RATE,
+  });
+  const services = createAppServices({
+    platform: fakePlatform(),
+    settings: createTestSettings(),
+    audio: (playback) =>
+      createAudioService({
+        playback,
+        loadSoundfont: () => synthetic,
+        createContext: () => context,
+        scheduler: scheduler.ticker,
+        frames: frames.ticker,
+        startLatency: START,
+        defer: (run) => {
+          run();
+        },
+      }),
+  });
+  const { bytes } = await write(quarters(), 'reprise');
+  await services.document.getState().openBytes('song.reprise', bytes);
+  await services.audio.settled();
+  services.audio.unlock();
+  const bar = services.document.getState().score?.masterBars[1];
+  if (!bar) throw new Error('bar 2 expected');
+  services.audio.setLoop({ startBar: bar.id, endBar: bar.id });
+  const { sampler } = debugAudioEngine(services.audio.debug().engine);
+  if (!sampler) throw new Error('the audio service is not running');
+  const onsets: { when: number; due: number; cancelled: boolean }[] = [];
+  const noteOn = sampler.noteOn.bind(sampler);
+  vi.spyOn(sampler, 'noteOn').mockImplementation((id, request) => {
+    onsets.push({ when: request.when, due: request.due ?? request.when, cancelled: false });
+    return noteOn(id, request);
+  });
+  const cancelFrom = sampler.cancelFrom.bind(sampler);
+  vi.spyOn(sampler, 'cancelFrom').mockImplementation((when) => {
+    for (const onset of onsets) if (onset.due >= when) onset.cancelled = true;
+    cancelFrom(when);
+  });
+  const loops: { pass: number; when: number; arrivedAt: number }[] = [];
+  services.playback.subscribe((state, previous) => {
+    if (state.lastLoop && state.lastLoop !== previous.lastLoop) {
+      loops.push({
+        pass: state.lastLoop.pass,
+        when: state.lastLoop.when,
+        arrivedAt: context.currentTime,
+      });
+    }
+  });
+  const trainer = createSpeedTrainer(services);
+  trainer.getState().setConfig({
+    unit: 'percent',
+    start: 100,
+    step: 50,
+    target: 200,
+    repsPerStep,
+    onMiss: 'stepDown',
+  });
+  trainer.getState().start();
+  await drive(context, {
+    tickers: [scheduler, frames],
+    actions: [
+      {
+        at: pressAt,
+        run: () => {
+          trainer.getState().markMissed();
+        },
+      },
+    ],
+  });
+  services.dispose();
+  return { loops, heard: onsets.filter((onset) => !onset.cancelled).map((onset) => onset.when) };
+}
+
+describe('a stepDown take-back on the real engine (#547, part C)', () => {
+  const between = (heard: number[], from: number, to: number) =>
+    heard.filter((when) => when >= from - 1e-6 && when < to - 1e-6);
+  const RAMP_PASS = 4 / 3;
+
+  it('keeps the ending pass at its pace and starts the next from its first note, after a step', async () => {
+    // Pass 1 (100 percent) ends at 2.1 s and steps to 150; pass 2 ends 4/3 s later. Its event
+    // arrives about 0.5 s before, so a press 0.4 s before is in the ending pass's last stretch.
+    const w1 = START + 2;
+    const w2 = w1 + RAMP_PASS;
+    const { loops, heard } = await takeBack(1, w2 - 0.4, 5.6);
+    expect(loops[0]?.when).toBeCloseTo(w1, 3);
+    expect(loops[1]?.arrivedAt ?? Infinity).toBeLessThan(w2 - 0.4);
+    const ending = between(heard, w1, w2);
+    expect(ending).toHaveLength(4);
+    expect(ending[0]).toBeCloseTo(w1, 3);
+    const next = between(heard, w2, w2 + 1.9);
+    for (const gap of gaps([...ending, ...next.slice(0, 1)])) expect(gap).toBeCloseTo(1 / 3, 3);
+    expect(next[0]).toBeCloseTo(w2, 3);
+    expect(next.length).toBeGreaterThanOrEqual(3);
+    for (const gap of gaps(next)) expect(gap).toBeCloseTo(0.5, 3);
+    const passes = loops.map((loop) => loop.pass);
+    expect(new Set(passes).size).toBe(passes.length);
+  });
+
+  it('does the same when the judged pass took no step', async () => {
+    // Two reps a step: pass 2 ends at 4.1 s and steps to 150; pass 3 is judged without a step, and
+    // the press 0.4 s before its wrap takes it back.
+    const w2 = START + 4;
+    const w3 = w2 + RAMP_PASS;
+    const { loops, heard } = await takeBack(2, w3 - 0.4, 7);
+    expect(loops[1]?.when).toBeCloseTo(w2, 3);
+    const ending = between(heard, w2, w3);
+    expect(ending).toHaveLength(4);
+    const next = between(heard, w3, w3 + 1.9);
+    for (const gap of gaps([...ending, ...next.slice(0, 1)])) expect(gap).toBeCloseTo(1 / 3, 3);
+    expect(next[0]).toBeCloseTo(w3, 3);
+    expect(next.length).toBeGreaterThanOrEqual(3);
+    for (const gap of gaps(next)) expect(gap).toBeCloseTo(0.5, 3);
   });
 });
