@@ -284,11 +284,13 @@ describe('the speed trainer store', () => {
       loop();
       loop();
       loop();
-      expect(trainer.getState().stepIndex).toBe(3);
+      // The last verdict waits for its wrap; the earlier ones were settled by the next event.
+      expect(trainer.getState().stepIndex).toBe(2);
       expect(tempo().value).toBe(130);
       expect(record.mock.calls.map(([, percent]) => percent)).toEqual([100, 110]);
       heard(services, opened, 0);
       expect(record.mock.calls.map(([, percent]) => percent)).toEqual([100, 110, 120]);
+      expect(trainer.getState().stepIndex).toBe(3);
     });
 
     it('judges a pass paused between the event and the wrap once, by the resumed run', async () => {
@@ -297,7 +299,7 @@ describe('the speed trainer store', () => {
       trainer.getState().start();
       heard(services, opened, 3000);
       loop();
-      expect(trainer.getState().reps).toBe(1);
+      expect(trainer.getState().reps).toBe(0);
       heard(services, opened, 3500);
       services.playback.setState({ transport: 'paused' });
       expect(trainer.getState().reps).toBe(0);
@@ -318,6 +320,181 @@ describe('the speed trainer store', () => {
       services.playback.setState({ transport: 'paused' });
       expect(tempo().value).toBe(100);
       expect(trainer.getState().stepIndex).toBe(0);
+    });
+
+    describe('the panel shows the run as heard, and a take-back cuts at the wrap (#547, part C)', () => {
+      const announced = (services: Awaited<ReturnType<typeof setup>>['services']) => {
+        const texts: string[] = [];
+        services.transport.subscribe((state) => {
+          if (state.announcement) texts.push(state.announcement.text);
+        });
+        return texts;
+      };
+      const fromWrap = { fromWrap: true };
+
+      it('publishes a step, and announces it, only when the wrap is heard', async () => {
+        const { services, trainer, loop, tempo, opened } = await setup();
+        const texts = announced(services);
+        trainer.getState().setConfig({ ...ramp, repsPerStep: 1 });
+        trainer.getState().start();
+        heard(services, opened, 3000);
+        loop();
+        expect(tempo().value).toBe(110);
+        expect(trainer.getState()).toMatchObject({ stepIndex: 0, reps: 0 });
+        expect(texts).not.toContain('Speed trainer: 110 percent');
+        heard(services, opened, 0);
+        expect(trainer.getState().stepIndex).toBe(1);
+        expect(texts.at(-1)).toBe('Speed trainer: 110 percent');
+      });
+
+      it('counts a rep when the wrap is heard', async () => {
+        const { services, trainer, loop, opened } = await setup();
+        trainer.getState().setConfig({ ...ramp, repsPerStep: 2 });
+        trainer.getState().start();
+        heard(services, opened, 3000);
+        loop();
+        expect(trainer.getState().reps).toBe(0);
+        heard(services, opened, 0);
+        expect(trainer.getState().reps).toBe(1);
+      });
+
+      it('takes a repeat back from the wrap and never shows the step taken back', async () => {
+        const { services, trainer, loop, opened } = await setup();
+        const texts = announced(services);
+        trainer.getState().setConfig({ ...ramp, repsPerStep: 1 });
+        trainer.getState().start();
+        heard(services, opened, 3000);
+        loop();
+        heard(services, opened, 3500);
+        trainer.getState().markMissed();
+        expect(services.fakeAudio.setTempo).toHaveBeenLastCalledWith('percent', 100, fromWrap);
+        expect(trainer.getState().stepIndex).toBe(0);
+        expect(texts.at(-1)).toBe('Pass marked missed');
+        heard(services, opened, 0);
+        expect(trainer.getState()).toMatchObject({ stepIndex: 0, reps: 0 });
+        expect(texts).not.toContain('Speed trainer: 110 percent');
+      });
+
+      const stepOne = (t: Awaited<ReturnType<typeof setup>>, repsPerStep: number, reps: number) => {
+        t.trainer.getState().setConfig({ ...ramp, repsPerStep, onMiss: 'stepDown' });
+        t.trainer.getState().start();
+        for (let rep = 0; rep < reps; rep++) {
+          heard(t.services, t.opened, 3000);
+          t.loop();
+          heard(t.services, t.opened, 0);
+        }
+      };
+
+      it('takes a step down back from the wrap, shown when it is heard', async () => {
+        const t = await setup();
+        const texts = announced(t.services);
+        stepOne(t, 1, 1);
+        expect(t.trainer.getState().stepIndex).toBe(1);
+        heard(t.services, t.opened, 3000);
+        t.loop();
+        heard(t.services, t.opened, 3500);
+        t.trainer.getState().markMissed();
+        expect(t.services.fakeAudio.setTempo).toHaveBeenLastCalledWith('percent', 100, fromWrap);
+        expect(t.trainer.getState().stepIndex).toBe(1);
+        heard(t.services, t.opened, 0);
+        expect(t.trainer.getState().stepIndex).toBe(0);
+        expect(texts.at(-1)).toBe('Speed trainer: 100 percent');
+      });
+
+      it('takes a step down back from the wrap when the judged pass took no step', async () => {
+        const t = await setup();
+        stepOne(t, 2, 2);
+        expect(t.trainer.getState().stepIndex).toBe(1);
+        heard(t.services, t.opened, 3000);
+        t.loop();
+        heard(t.services, t.opened, 3500);
+        t.trainer.getState().markMissed();
+        expect(t.services.fakeAudio.setTempo).toHaveBeenLastCalledWith('percent', 100, fromWrap);
+      });
+
+      it('leaves the tempo alone when a repeat take-back already has the applied one', async () => {
+        const { services, trainer, loop, opened } = await setup();
+        trainer.getState().setConfig({ ...ramp, repsPerStep: 2 });
+        trainer.getState().start();
+        heard(services, opened, 3000);
+        loop();
+        services.fakeAudio.setTempo.mockClear();
+        trainer.getState().markMissed();
+        expect(services.fakeAudio.setTempo).not.toHaveBeenCalled();
+      });
+
+      it('ignores a second press in the same window', async () => {
+        const { services, trainer, loop, opened } = await setup();
+        trainer.getState().setConfig({ ...ramp, repsPerStep: 1 });
+        trainer.getState().start();
+        heard(services, opened, 3000);
+        loop();
+        services.fakeAudio.setTempo.mockClear();
+        heard(services, opened, 3500);
+        trainer.getState().markMissed();
+        trainer.getState().markMissed();
+        expect(services.fakeAudio.setTempo).toHaveBeenCalledTimes(1);
+        heard(services, opened, 0);
+        expect(trainer.getState().missed).toBe(false);
+        heard(services, opened, 3000);
+        loop();
+        heard(services, opened, 0);
+        expect(trainer.getState().stepIndex).toBe(1);
+      });
+
+      it('keeps a take-back’s press over a pause, so the resumed pass is judged once, as missed', async () => {
+        const t = await setup();
+        const record = vi.spyOn(t.services.practice.getState(), 'recordStep');
+        stepOne(t, 1, 1);
+        heard(t.services, t.opened, 3000);
+        t.loop();
+        heard(t.services, t.opened, 3500);
+        t.trainer.getState().markMissed();
+        t.services.playback.setState({ transport: 'paused' });
+        expect(t.tempo().value).toBe(110);
+        expect(t.trainer.getState()).toMatchObject({ stepIndex: 1, missed: true });
+        t.services.playback.setState({ transport: 'playing' });
+        t.services.fakeAudio.setTempo.mockClear();
+        t.loop();
+        expect(t.tempo().value).toBe(100);
+        heard(t.services, t.opened, 0);
+        expect(t.trainer.getState()).toMatchObject({ stepIndex: 0, reps: 0, missed: false });
+        expect(record).toHaveBeenCalledTimes(1);
+      });
+
+      it('resumes a held run at the step the engine plays', async () => {
+        const { services, trainer, loop, tempo, opened } = await setup();
+        trainer.getState().setConfig({ ...ramp, repsPerStep: 1 });
+        trainer.getState().start();
+        heard(services, opened, 3000);
+        loop();
+        services.fakeAudio.setTempo('percent', 90);
+        expect(trainer.getState().status).toBe('held');
+        trainer.getState().resume();
+        expect(tempo().value).toBe(110);
+      });
+
+      it('settles the take-back first when a loop event comes inside its tempo call', async () => {
+        const { services, trainer, loop, opened } = await setup();
+        const record = vi.spyOn(services.practice.getState(), 'recordStep');
+        trainer.getState().setConfig({ ...ramp, repsPerStep: 1 });
+        trainer.getState().start();
+        heard(services, opened, 3000);
+        loop();
+        services.fakeAudio.setTempo.mockImplementation((mode, value, options) => {
+          services.playback.setState({
+            settings: { ...services.playback.getState().settings, tempo: { mode, value } },
+          });
+          if (options?.fromWrap) loop();
+        });
+        heard(services, opened, 3500);
+        trainer.getState().markMissed();
+        // The take-back's verdict is published; the new pass's waits for its wrap.
+        expect(trainer.getState()).toMatchObject({ stepIndex: 0, reps: 0 });
+        heard(services, opened, 0);
+        expect(trainer.getState().stepIndex).toBe(1);
+        expect(record.mock.calls.map(([, percent]) => percent)).toEqual([100]);
+      });
     });
   });
 
