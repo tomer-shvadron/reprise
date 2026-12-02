@@ -41,7 +41,11 @@ export function mixPlan(
   cursorTick: number,
   now: number,
 ): MixPlan {
-  const cut = cutAtTime(timeline, segments, now);
+  const found = cutAtTime(timeline, segments, now);
+  // A stall (the cursor behind `now`) must not read past what was handed out: the playhead is
+  // clamped to the end of its segment, so `settled` never holds a change the run has not reached.
+  const reached = segments[found.index + 1]?.opensAfter ?? cursorTick;
+  const cut = found.tick > reached ? { ...found, tick: reached } : found;
   const settled = settledMixesBefore(timeline, cut.tick);
   const ahead: MixPlanItem[] = [];
   for (let index = cut.index; index < segments.length; index += 1) {
