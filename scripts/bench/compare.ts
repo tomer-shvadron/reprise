@@ -17,15 +17,14 @@ const ciFloor = (floorMs: number, budget: number): number => floorMs / (budget *
  * Writing them as a floor beside a budget keeps a tightened budget from shrinking its floor.
  */
 export const FLOOR_SHARES: Readonly<Record<string, number>> = {
-  // Kept at the floor they had before WP-103 (#314) tightened their budgets.
+  // Kept at the floor they had before WP-103 (#314) tightened their budgets; 2.72 is 5% of 16 × 3.4.
   'Re-layout after a rhythm edit, continuous': ciFloor(0.5, 7), // #146
-  'Re-layout after a segment-break-moving edit, continuous': ciFloor(2.7, 8),
-  'Song insights note table, long score, cold': ciFloor(2.7, 9),
+  'Re-layout after a segment-break-moving edit, continuous': ciFloor(2.72, 8),
+  'Song insights note table, long score, cold': ciFloor(2.72, 9),
   'Renderer heap after opening the long score': 20 / 200, // MB, never scaled
-  // Raised by the rule after a false failure: 1.5 × the largest unchanged delta, up to 0.5 ms.
+  // Raised by the rule after a false failure: 1.5 × the largest unchanged slowdown, up to 0.5 ms.
   'Rhythm key over a two-bar range (apply + re-layout), continuous': ciFloor(4.5, 12),
   'Note entry keystroke (apply + re-layout), continuous': ciFloor(3.0, 8),
-  'Hit test, 1 000 points, long score': ciFloor(4.5, 20),
 };
 
 export function floorShare(
