@@ -30,17 +30,18 @@ The version comes from the tag through `scripts/release/version.ts`, which accep
 
 A release goes from a hand run on the exact commit, through the owner trying the installers, to the final tag. A candidate tag (`v1.0.0-rc.1`) is optional: use it when other people will test the build before the final version. The owner skipped it for v1.0.0 (2026-12-02): a solo project with one user has nobody for it to protect, and a problem found after the tag becomes `v1.0.1`.
 
-1. On the exact commit to be tagged, run the workflow by hand and wait for both `package` jobs to be green: `gh workflow run release.yml --ref main`, then `gh run watch`. Check `git rev-parse origin/main` is that commit. The PR runs are path-filtered and may be weeks old. A hand run is not a tag run, so it reports version `0.0.0-ci.<run>` (About shows it, and the installer names carry it) and creates no release.
-2. The owner tries the build from that run (the checklist below). Download the macOS installer from the run's `installers-<target>` artifact in a browser, so macOS quarantines it as it would a release download. Anything merged after this commit must not touch the app (docs and bench thresholds only), or step 1 runs again.
-3. Tag the final version on that commit and push the tag. Never move or reuse a tag.
+1. On a commit of `main`, run the workflow by hand and wait for both `package` jobs to be green: `gh workflow run release.yml --ref main`, then `gh run watch`. Note the commit. The PR runs are path-filtered and may be weeks old. A hand run is not a tag run, so it reports version `0.0.0-ci.<run number>` (the run number, not the run ID in the URL; About shows it, and the installer names carry it) and creates no release.
+2. The owner tries the build from that run (the checklist below). Download the macOS installer from the run's `installers-<target>` artifact in a browser, so macOS quarantines it as it would a release download. Docs and bench thresholds may be merged after the hand-run commit; the next step checks it.
+3. Before tagging, run `git fetch` and `git diff --stat <hand-run commit> origin/main`. It must show nothing the app is built from (docs and bench thresholds only). If it does, step 1 runs again on the new head. Then tag the final version on `origin/main` and push the tag. The tag run builds and smokes the tagged commit again. Never move or reuse a tag.
 
    ```sh
    git tag v1.0.0 origin/main && git push origin v1.0.0
    ```
 
 4. Wait for the run, then open the draft (`gh release view v1.0.0`): three installers (the arm64 `.dmg` and `.zip`, the Windows setup), `SHA256SUMS.txt`, the install notes and the generated notes.
-5. The owner publishes the draft by hand: `gh release edit v1.0.0 --draft=false --latest`.
-6. If the tag's run fails or is re-run after the draft exists, the `gate` job stops it ("a release for the tag already exists"). Delete the draft and re-run the failed run: `gh release delete v1.0.0` (without `--cleanup-tag`, which would delete the tag the run needs), then "Re-run all jobs". A run that failed before the `release` job needs no deletion. A draft that is wrong for good can be deleted with `gh release delete v1.0.0 --cleanup-tag`, and the fix is the next patch version.
+5. For the final version, the lead adds the README screenshots to the draft body, by absolute URL at the tag, so the release page shows them: write the notes to a file (`gh release view v1.0.0 --json body -q .body`), append `![...](https://raw.githubusercontent.com/tomer-shvadron/reprise/v1.0.0/docs/assets/readme/<file>)` for each image in `docs/assets/readme/`, and run `gh release edit v1.0.0 --notes-file <file>`. The workflow does not do this.
+6. The owner publishes the draft by hand: `gh release edit v1.0.0 --draft=false --latest`.
+7. If the tag's run fails or is re-run after the draft exists, the `gate` job stops it ("a release for the tag already exists"). Delete the draft and re-run the failed run: `gh release delete v1.0.0` (without `--cleanup-tag`, which would delete the tag the run needs), then "Re-run all jobs". A run that failed before the `release` job needs no deletion. A draft that is wrong for good can be deleted with `gh release delete v1.0.0 --cleanup-tag`, and the fix is the next patch version.
 
 ### With a candidate tag
 
@@ -50,7 +51,7 @@ For a release that others will try first, tag a candidate after step 1 instead o
 git tag v1.0.0-rc.1 origin/main && git push origin v1.0.0-rc.1
 ```
 
-The tag run builds the same installers and makes a draft marked prerelease, so it never becomes "Latest". Try it with the checklist below. If something is wrong, fix it on `main` and tag the next candidate (`rc.2`); delete a failed draft with `gh release delete v1.0.0-rc.1 --cleanup-tag`. The recovery in step 6 applies to a candidate tag too. For the final version, run step 1 again if `main` moved, then tag `v1.0.0` as in step 3.
+The tag run builds the same installers and makes a draft marked prerelease, so it never becomes "Latest". Try it with the checklist below. If something is wrong, fix it on `main` and tag the next candidate (`rc.2`); delete a failed draft with `gh release delete v1.0.0-rc.1 --cleanup-tag`. The recovery in step 7 applies to a candidate tag too. For the final version, check the diff as in step 3 (and run step 1 again if it shows app changes), then tag `v1.0.0`. The same rule applies before a candidate tag: the diff from the hand-run commit to `origin/main` must show no app change.
 
 ## Owner's checklist on a build tried before the tag
 
@@ -61,7 +62,7 @@ CI cannot do these. Run them on the build from the hand run, or on a candidate's
 3. With the light theme set, a relaunch shows no dark flash.
 4. The tuner asks for the microphone with its usage text, then reads a real instrument.
 5. Sound Packs: download a curated pack, install it, assign it to a track and play.
-6. Open a local tab, play it, loop, print ([player checklist](player-checklist.md)).
+6. Open a local tab, play it, loop ([player checklist](player-checklist.md)).
 7. With a Windows machine: SmartScreen → Run anyway, install, the tuner with a real microphone, uninstall.
 
 ## First-launch wording
