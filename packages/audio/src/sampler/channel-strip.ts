@@ -181,7 +181,7 @@ export class ChannelStrip {
    */
   setEffects(spec: EffectSpec | undefined, driven: MixSends = NOT_DRIVEN): MixSends {
     const key = JSON.stringify([spec ?? {}, driven]);
-    if (key === this.#spec) return NOT_DRIVEN;
+    if (key === this.#spec) return { reverb: false, chorus: false };
     this.#spec = key;
     const inline = spec !== undefined && INLINE_STAGES.some((stage) => spec[stage] !== undefined);
     let chorus = false;
@@ -357,6 +357,23 @@ export class ChannelStrip {
     this.#wah?.cancelAfter(when);
     this.#gain = this.#gainTargets.at(-1)?.value ?? this.#gain;
     this.#pan = this.#panTargets.at(-1)?.value ?? this.#pan;
+  }
+
+  /**
+   * Drops the gain or the pan changes scheduled after `when`, whichever of `parts` is set, and
+   * nothing else (`cancelAfter` for those two params): a ramp moving then is held and glides to the
+   * value in effect, which the caller replaces at once. The engine re-issues what the file hands
+   * out ahead after an edit of that parameter.
+   */
+  cancelMix(parts: { gain?: boolean; pan?: boolean }, when: number): void {
+    if (parts.gain) {
+      this.#gainTargets = this.#cancel(this.#fader.gain, this.#gainTargets, when);
+      this.#gain = this.#gainTargets.at(-1)?.value ?? this.#gain;
+    }
+    if (parts.pan) {
+      this.#panTargets = this.#cancel(this.#panner.pan, this.#panTargets, when);
+      this.#pan = this.#panTargets.at(-1)?.value ?? this.#pan;
+    }
   }
 
   /**

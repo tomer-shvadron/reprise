@@ -311,6 +311,14 @@ export class Sampler {
     this.#state(id).strip.cancelChannelSends(parts, when);
   }
 
+  /** Drops a strip's pending volume or pan changes after `when` only; see `ChannelStrip.cancelMix`. */
+  cancelTrackParams(id: Id, parts: { volume?: boolean; pan?: boolean }, when: number): void {
+    this.#state(id).strip.cancelMix(
+      { ...(parts.volume && { gain: true }), ...(parts.pan && { pan: true }) },
+      when,
+    );
+  }
+
   get trackIds(): Id[] {
     return [...this.#tracks.keys()];
   }

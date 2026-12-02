@@ -725,23 +725,58 @@ export function createAudioEngine(options: AudioEngineOptions): AudioEngine {
   }
 
   /**
-   * What a channel edit sets on a running strip: mute and solo, and each of volume and pan only
-   * when the edit moved it and the file has not changed it before the playhead. A pan edit never
-   * moves the volume, and the reverse; a parameter the beats have changed keeps what they give
-   * (the strip holds it, a ramp in flight runs on), exactly as after a seek, and one they have
-   * not takes the edited value at once. Without a plan (stopped, `replan: false`) the edited
-   * parameters are set, as before.
+   * What a channel edit sets on a strip: mute and solo, and whichever of volume and pan the edit
+   * moved, to the edited value now. The user's action is always heard, whether or not the file
+   * changed that parameter before the playhead; it stays until the file's next change of it, or a
+   * wrap or seek replays the file's values. The parameter the edit did not move is never touched,
+   * so a pan edit never moves the volume and the reverse. Needs no plan, so `replan: false` and a
+   * stopped song behave the same.
    */
-  function editedParams(old: Track, track: Track, plan: MixPlan | undefined): TrackParams {
+  function editedParams(old: Track, track: Track): TrackParams {
     const { volume, pan, mute, solo } = baselineOf(track);
-    const settles = (part: 'volume' | 'pan') =>
-      plan !== undefined && lastValue(plan.settled, track.id, part) !== undefined;
     return {
       mute,
       solo,
-      ...(old.channel.volume !== track.channel.volume && !settles('volume') && { volume }),
-      ...(old.channel.pan !== track.channel.pan && !settles('pan') && { pan }),
+      ...(old.channel.volume !== track.channel.volume && { volume }),
+      ...(old.channel.pan !== track.channel.pan && { pan }),
     };
+  }
+
+  /**
+   * After an edit of a track's volume or pan, makes what is handed out ahead for that parameter
+   * agree with the new value, as `restoreSends` does for the sends: its pending changes are
+   * dropped (a wrap's baseline reset computed from the old channel, a ramp whose start level was
+   * captured at hand-out), the edited value is set now, and then the baseline at each wrap handed
+   * out and each change of the file ahead is issued again, in time order. The other parameter, the
+   * notes, the program and the wah are untouched. Nothing without a plan (`replan: false`): the
+   * edited value is set now and what was handed out stays as it was computed, a wrap's reset to
+   * the old channel level included, until the next wrap is handed out.
+   */
+  function restoreMix(track: Track, edited: TrackParams, plan: MixPlan | undefined): void {
+    if (!live || !plan) return;
+    const { sampler, context } = live;
+    const now = context.currentTime;
+    const base = baselineOf(track);
+    for (const part of ['volume', 'pan'] as const) {
+      if (edited[part] === undefined) continue;
+      sampler.cancelTrackParams(track.id, { [part]: true }, now);
+      sampler.setTrack(track.id, { [part]: base[part] });
+      for (const item of plan.ahead) {
+        if (item.kind === 'start') {
+          const value =
+            lastValue(item.settled, track.id, part) ?? (item.crossing ? base[part] : undefined);
+          if (value !== undefined) sampler.setTrack(track.id, { [part]: value }, { at: item.when });
+          continue;
+        }
+        const change = item.onset.mix[part];
+        if (!change || !changeReaches(change, item.onset.track.id, track.id)) continue;
+        sampler.setTrack(
+          track.id,
+          { [part]: change.value },
+          { at: item.when, ramp: rampSeconds(change.duration, item.secondsPerTick) },
+        );
+      }
+    }
   }
 
   /**
@@ -758,8 +793,8 @@ export function createAudioEngine(options: AudioEngineOptions): AudioEngine {
     const sampler = live?.sampler;
     const held = new Set(sampler?.trackIds);
     const reprogrammed = new Set<Id>();
-    // Read once, and only for an edit that moved a channel: the file's volume and pan changes
-    // before the playhead stay in effect over a channel edit (#547, part B2).
+    // Read once, and only for an edit that moved a channel, for what a volume or pan edit must
+    // re-issue ahead (`restoreMix`).
     const plan = next.tracks.some(
       (track, index) => previous.tracks[index]?.channel !== track.channel,
     )
@@ -775,7 +810,16 @@ export function createAudioEngine(options: AudioEngineOptions): AudioEngine {
         reprogrammed.add(track.id);
       }
       if (!sampler || !held.has(track.id)) return;
-      if (old.channel !== track.channel) sampler.setTrack(track.id, editedParams(old, track, plan));
+      if (old.channel !== track.channel) {
+        const edited = editedParams(old, track);
+        if (plan) {
+          // The edited parameters go through `restoreMix`, which drops what was computed from the
+          // old channel before setting the new value.
+          const { mute, solo } = baselineOf(track);
+          sampler.setTrack(track.id, { mute, solo });
+          restoreMix(track, edited, plan);
+        } else sampler.setTrack(track.id, edited);
+      }
       if (resample || old.program !== track.program) {
         const instrument = instrumentFor(track, track.program);
         if (instrument) sampler.setInstrument(track.id, instrument);
