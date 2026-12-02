@@ -951,8 +951,10 @@ old channel level, and a ramp ahead still starts from the old one.
 A program edit on a GM track (#564) sets the new instrument now, which by itself drops every
 program change scheduled after now: a wrap's baseline reset (computed from the old program) and
 the file's own beat changes. With re-planning on, `restoreProgram` issues them again from
-`mixPlan()`, in time order: the new program at each wrap handed out, then what the file sets at the
-run start and at each beat ahead, at their own times and values. Notes already handed out (the
+`mixPlan()`, in time order: the new program at each wrap handed out, then what the file sets at each
+later pass start (a wrap, a jump back) and at each beat ahead, at their own times and values. The
+current run's start is not re-issued: during a count-in or just after a seek the run starts on the
+edited program. Notes already handed out (the
 first half second after the edit, the wrap's first note when it was in that window) keep the
 instrument they were started with, since the sampler reads it when the note is handed out; no
 note is cancelled, lost or doubled, and everything handed out after the edit has the new

@@ -780,11 +780,12 @@ export function createAudioEngine(options: AudioEngineOptions): AudioEngine {
   }
 
   /**
-   * After an edit of a GM track's program: the edited instrument is set now, which drops every
+   * After an edit of a track on GM (its program, or leaving its pack): the edited instrument is set now, which drops every
    * program change handed out ahead (a wrap's baseline reset computed from the old program, a
    * beat's change of the file), so each is issued again in time order: the new program at every
-   * wrap handed out, then what the file sets at the run start and at each beat ahead. Nothing
-   * without a plan (`replan: false`): the edited instrument is set now and the changes ahead are
+   * wrap handed out, then what the file sets at each later pass start (a wrap, a jump back) and at
+   * each beat ahead. The current run's start is not re-issued: during a count-in or just after a
+   * seek the run starts on the edited program. Nothing without a plan (`replan: false`): the edited instrument is set now and the changes ahead are
    * gone, until the next wrap or the file's next change is handed out.
    */
   function restoreProgram(track: Track, plan: MixPlan | undefined): void {
@@ -829,7 +830,8 @@ export function createAudioEngine(options: AudioEngineOptions): AudioEngine {
       const old = previous.tracks[index];
       return (
         old?.channel !== track.channel ||
-        (old.program !== track.program && !loadedPacks.has(track.id))
+        // A track on GM after the edit puts its program changes ahead back.
+        (!loadedPacks.has(track.id) && (old.program !== track.program || swapped.has(track.id)))
       );
     })
       ? live?.transport.mixPlan()
@@ -855,12 +857,13 @@ export function createAudioEngine(options: AudioEngineOptions): AudioEngine {
         } else sampler.setTrack(track.id, edited);
       }
       if (resample || old.program !== track.program) {
-        // A GM track's program edit puts the changes ahead back; a pack's instrument is the same
-        // whatever the program, so what was handed out stays right.
+        // A track on GM after the edit (a program edit, or a track that left its pack) puts the
+        // changes ahead back; a pack's instrument is the same whatever the program, so what was
+        // handed out stays right.
         if (loadedPacks.has(track.id) || !bank) {
           const instrument = instrumentFor(track, track.program);
           if (instrument) sampler.setInstrument(track.id, instrument);
-        } else if (old.program !== track.program) restoreProgram(track, plan);
+        } else restoreProgram(track, plan);
       }
     });
     if (reprogrammed.size === 0) return latestDecode ?? decode(next);
