@@ -7,7 +7,8 @@
  * `D` and hands the window out again. Both the cancel and the re-send are derived from one tick,
  * so an event is neither lost nor doubled.
  */
-import { clicksInRange } from './timeline';
+import { MAX_GRACE_LEAD } from './grace-lead';
+import { clicksInRange, notesInRange } from './timeline';
 import type { TickRange, Timeline } from './timeline';
 import { tickAtTime, timeAtTick } from './scheduler';
 import type { Pace, Segment } from './scheduler';
@@ -114,6 +115,55 @@ export function paceCut(
 }
 
 /**
+ * The earliest due tick of the beats that land at or after `tick` but whose before-beat grace
+ * notes start before it: the beats a cut at `tick` would split, because the scheduler hands a
+ * beat out by its due tick. Undefined when none does.
+ */
+export function graceStart(timeline: Timeline, tick: number): number | undefined {
+  let earliest: number | undefined;
+  const from = Math.max(0, tick - MAX_GRACE_LEAD);
+  for (const onset of notesInRange(timeline, from, tick, {
+    runStartTick: 0,
+    limitTick: Number.POSITIVE_INFINITY,
+  })) {
+    if (onset.tick < tick - EPSILON || onset.dueTick >= tick - EPSILON) continue;
+    earliest = Math.min(earliest ?? onset.dueTick, onset.dueTick);
+  }
+  return earliest;
+}
+
+/**
+ * A cut for a loop end `end`, reached on segment `index`: placed at `end` less the largest grace
+ * lead of the beats landing there, so every event of such a beat is due at or after it and is
+ * cancelled, or sent, as one unit. Undefined when that is earlier than `d0` (the beat's grace is
+ * already sounding or about to, and cannot be taken back): the crossing then stands as handed
+ * out and the change applies from the cursor, as a change that comes too late always did.
+ */
+function loopEndCut(
+  timeline: Timeline,
+  segments: readonly Segment[],
+  index: number,
+  end: number,
+  d0: number,
+): Cut | undefined {
+  const tick = graceStart(timeline, end) ?? end;
+  let found = index;
+  // A retime within the grace lead puts the cut on an earlier segment of the same pass.
+  while (found > 0 && (segments[found]?.anchor.tick ?? 0) > tick + EPSILON) {
+    if (segments[found]?.wrap) return undefined;
+    found -= 1;
+  }
+  if ((segments[found]?.anchor.tick ?? Infinity) > tick + EPSILON) return undefined;
+  const cut = cutAtTick(
+    timeline,
+    segments,
+    found,
+    Math.max(tick, segments[found]?.anchor.tick ?? 0),
+  );
+  return cut.time >= d0 ? cut : undefined;
+}
+
+/**
  * The earliest point after `d0` where `loop` (undefined: no loop) would play differently from what
  * is handed out: a handed-out wrap it would not make there, or its end inside the stretch.
  * `finishedAt` is the time a finished run's end is handed out for, if it is.
@@ -133,13 +183,16 @@ export function loopCut(
     if (!segment) continue;
     if (active) {
       if (active.endTick <= piece.fromTick + EPSILON && piece.fromTick < timeline.endTick) {
-        // Already at or past the new end: playback jumps back at the cut.
-        return cutAtTime(timeline, segments, piece.from);
+        // Already at or past the new end: playback jumps back at the cut, unless a beat's grace
+        // is already sounding there: it would sound on top of the new pass, so the jump waits.
+        const jump = cutAtTime(timeline, segments, piece.from);
+        if (graceStart(timeline, jump.tick) === undefined) return jump;
+        continue;
       }
       if (active.endTick < piece.endTick - EPSILON) {
-        const exact = cutAtTick(timeline, segments, piece.index, active.endTick);
-        if (exact.time >= d0) return exact;
-        return cutAtTime(timeline, segments, d0);
+        const end = loopEndCut(timeline, segments, piece.index, active.endTick, d0);
+        if (end) return end;
+        continue;
       }
     }
     const next = segments[piece.index + 1];
@@ -149,7 +202,10 @@ export function loopCut(
         Math.abs(active.endTick - piece.endTick) < EPSILON &&
         Math.abs(active.startTick - next.anchor.tick) < EPSILON;
       // Cut at the old loop's end, not the wrap's first tick: a new plan may not wrap there.
-      if (!same) return cutAtTick(timeline, segments, piece.index, piece.endTick);
+      if (!same) {
+        const end = loopEndCut(timeline, segments, piece.index, piece.endTick, d0);
+        if (end) return end;
+      }
     }
   }
   if (active && finishedAt !== undefined && finishedAt >= d0) {

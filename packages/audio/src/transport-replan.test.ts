@@ -772,3 +772,177 @@ describe('a tempo change during the count-in (#547)', () => {
     expect(heard[1]?.when).toBeCloseTo(LATENCY + 2 + 2 * SIXTEENTH, 6);
   });
 });
+
+describe('a graced beat at a loop end (#547)', () => {
+  /**
+   * 4 bars of sixteenths at 120 BPM; bar 2's first beat (tick 3840, sounding at 2.1 s) has a
+   * 16th grace note before it, so it is handed out from 1.975 s.
+   */
+  const graced = (): Score =>
+    sixteenths(4, (index) =>
+      index === 16 ? { grace: [{ duration: 16, before: true, notes: [note(1, 3)] }] } : {},
+    );
+  const bars = (song: Score, first: number, last: number) => {
+    const start = song.masterBars[first];
+    const end = song.masterBars[last];
+    if (!start || !end) throw new Error('no bar');
+    return { startBar: start.id, endBar: end.id };
+  };
+  /** The graced beat's heard events. */
+  const beatOf = (sink: RecordingSink) =>
+    sink.heard().notes.filter((n) => n.masterBarIndex === 1 && n.beatIndex === 0);
+  const noDoubles = (sink: RecordingSink) => {
+    const whens = sink.heard().notes.map((n) => n.when.toFixed(6));
+    expect(new Set(whens).size).toBe(whens.length);
+  };
+  const GRACE_DUE = LATENCY + BAR - SIXTEENTH;
+
+  async function run(
+    loop: [number, number] | undefined,
+    at: number,
+    change: (r: Rig, song: Score) => void,
+  ) {
+    const song = graced();
+    const r = rig(song, 20);
+    if (loop) r.transport.setLoop(bars(song, loop[0], loop[1]));
+    r.transport.play();
+    await drive(r.context, {
+      tickers: [r.scheduler],
+      actions: [
+        {
+          at,
+          run: () => {
+            change(r, song);
+          },
+        },
+      ],
+    });
+    return r;
+  }
+
+  it('is played once when the loop is cleared while its wrap is handed out', async () => {
+    const r = await run([0, 0], 1.8, (rig2) => {
+      rig2.transport.setLoop(undefined);
+    });
+    const beat = beatOf(r.sink);
+    expect(beat).toHaveLength(1);
+    expect(beat[0]?.when).toBeCloseTo(LATENCY + BAR, 6);
+    expect(beat[0]?.due).toBeCloseTo(GRACE_DUE, 6);
+    expect(r.sink.heard().notes).toHaveLength(NOTES);
+    noDoubles(r.sink);
+  });
+
+  it('is played once when the loop is lengthened while its wrap is handed out', async () => {
+    const r = await run([0, 0], 1.8, (rig2, song) => {
+      rig2.transport.setLoop(bars(song, 0, 1));
+    });
+    const beat = beatOf(r.sink).filter((n) => n.when < LATENCY + 2 * BAR);
+    expect(beat).toHaveLength(1);
+    expect(beat[0]?.when).toBeCloseTo(LATENCY + BAR, 6);
+    noDoubles(r.sink);
+  });
+
+  it('is not played when the new loop end inside the window falls before it', async () => {
+    const r = await run([0, 1], 1.8, (rig2, song) => {
+      rig2.transport.setLoop(bars(song, 0, 0));
+    });
+    // The beat was handed out under the longer loop; its grace was due at 1.975 s, after the
+    // cut, so it is taken back whole, and the loop wraps to bar 1 at 2.1 s.
+    expect(beatOf(r.sink)).toHaveLength(0);
+    const at = r.sink.heard().notes.filter((n) => Math.abs(n.when - (LATENCY + BAR)) < 1e-6);
+    expect(at.map((n) => n.masterBarIndex)).toEqual([0]);
+    noDoubles(r.sink);
+  });
+
+  // Too late: the change comes inside 50 ms plus the grace lead of the end, so the beat's grace
+  // cannot be taken back. The crossing stands as handed out and the change applies from the cursor.
+  const LATE = GRACE_DUE - 0.05 + 0.03;
+
+  it('too late to clear the loop: the wrap stands and the beat plays once, a pass later', async () => {
+    const r = await run([0, 0], LATE, (rig2) => {
+      rig2.transport.setLoop(undefined);
+    });
+    const cuts = r.sink.cuts.filter((entry) => entry.kind === 'replan');
+    expect(cuts).toHaveLength(0);
+    // The handed-out wrap played bar 1 again at 2.1 s; the beat comes after that pass.
+    const second = r.sink.heard().notes.filter((n) => Math.abs(n.when - (LATENCY + BAR)) < 1e-6);
+    expect(second.map((n) => n.masterBarIndex)).toEqual([0]);
+    expect(beatOf(r.sink)).toHaveLength(1);
+    expect(beatOf(r.sink)[0]?.when).toBeGreaterThan(LATENCY + 2 * BAR - 1e-6);
+    noDoubles(r.sink);
+  });
+
+  it('too late to lengthen the loop: the wrap stands and the beat plays once, after that pass', async () => {
+    const r = await run([0, 0], LATE, (rig2, song) => {
+      rig2.transport.setLoop(bars(song, 0, 1));
+    });
+    expect(r.sink.cuts.filter((entry) => entry.kind === 'replan')).toHaveLength(0);
+    const second = r.sink.heard().notes.filter((n) => Math.abs(n.when - (LATENCY + BAR)) < 1e-6);
+    expect(second.map((n) => n.masterBarIndex)).toEqual([0]);
+    // Bar 1 again from 2.1 s (the handed-out wrap), then the longer loop's bar 2 at 4.1 s.
+    const first = beatOf(r.sink).filter((n) => n.when < LATENCY + 3 * BAR - 1e-6);
+    expect(first).toHaveLength(1);
+    expect(first[0]?.when).toBeCloseTo(LATENCY + 2 * BAR, 6);
+    noDoubles(r.sink);
+  });
+
+  it('too late to shorten the loop: what is handed out stands and the jump back waits for the cursor', async () => {
+    const r = await run([0, 1], LATE, (rig2, song) => {
+      rig2.transport.setLoop(bars(song, 0, 0));
+    });
+    expect(r.sink.cuts.filter((entry) => entry.kind === 'replan')).toHaveLength(0);
+    // The beat, already handed out, plays once at 2.1 s; nothing sounds twice.
+    expect(beatOf(r.sink).filter((n) => n.when < LATENCY + 2 * BAR + 0.01)).toHaveLength(1);
+    noDoubles(r.sink);
+  });
+});
+
+describe('a loop whose first beat has a grace note, re-planned at its wrap (#547)', () => {
+  const firstGraced = (): Score =>
+    sixteenths(2, (index) =>
+      index === 0 ? { grace: [{ duration: 16, before: true, notes: [note(1, 3)] }] } : {},
+    );
+
+  /** The notes of the second pass of bar 1, relative to the wrap, with the pace given. */
+  async function secondPass(change?: (r: Rig) => void) {
+    const song = firstGraced();
+    const bar = song.masterBars[0];
+    if (!bar) throw new Error('no bar');
+    const r = rig(song, 14);
+    r.transport.setLoop({ startBar: bar.id, endBar: bar.id });
+    r.transport.on('loop', (loop) => {
+      // The trainer's step, applied at the wrap by the handler.
+      if (change && loop.pass === 1) r.transport.setTempo('percent', 50);
+    });
+    r.transport.play();
+    await drive(r.context, {
+      tickers: [r.scheduler],
+      actions: change
+        ? [
+            {
+              at: LATENCY + BAR - 0.3,
+              run: () => {
+                r.transport.setTempo('percent', 100);
+              },
+            },
+          ]
+        : [],
+    });
+    const wrap = LATENCY + BAR;
+    return byWhen(r.sink.heard().notes)
+      .filter((n) => n.when >= wrap - 1e-9 && n.when < wrap + BAR - 1e-6)
+      .map((n) => [n.beatIndex, n.when - wrap, n.due - wrap]);
+  }
+
+  it('plays that beat as an uncut wrap does, after a take-back that cuts at the wrap', async () => {
+    const plain = await secondPass();
+    const cut = await secondPass((r) => r);
+    expect(plain).toHaveLength(16);
+    expect(cut).toHaveLength(16);
+    for (const [index, row] of cut.entries()) {
+      for (const [column, value] of row.entries()) {
+        expect(value).toBeCloseTo(plain[index]?.[column] ?? NaN, 6);
+      }
+    }
+  });
+});

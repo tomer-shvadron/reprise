@@ -5,6 +5,7 @@ import {
   clicksFrom,
   cutAtTick,
   cutAtTime,
+  graceStart,
   loopCut,
   paceCut,
   piecesAfter,
@@ -169,5 +170,52 @@ describe('cutAtTick', () => {
   it('derives the time from the tick', () => {
     const segments = [segment(1, 0, fast)];
     expect(cutAtTick(timeline, segments, 0, 960)).toEqual({ index: 0, tick: 960, time: 1.5 });
+  });
+});
+
+describe('a graced beat at a loop end', () => {
+  // Quarters at 120 BPM; bar 2's first beat (tick 3840) has a 16th grace before it (a 240-tick lead).
+  let graced = score().tempo(120).track('guitar');
+  for (let bar = 0; bar < 2; bar++) {
+    graced = graced.bar();
+    for (let beat = 0; beat < 4; beat++) {
+      graced = graced.beat(
+        '4',
+        [note(1, beat)],
+        bar === 1 && beat === 0
+          ? { grace: [{ duration: 16, before: true, notes: [note(1, 3)] }] }
+          : {},
+      );
+    }
+  }
+  const line = createTimeline(graced.build());
+  it('finds where the beat past a tick starts', () => {
+    expect(graceStart(line, 3840)).toBe(3600);
+    expect(graceStart(line, 3600)).toBeUndefined();
+    expect(graceStart(line, 1920)).toBeUndefined();
+  });
+
+  it('cuts a cleared loop at its end less the grace lead, or not at all when that is too late', () => {
+    // The wrap handed out at tick 3840 (2 s); a cleared loop cuts at tick 3600 (1.875 s).
+    const wrapped = [
+      segment(0, 0, fast, { runStartTick: 0 }),
+      segment(2, 0, fast, { loopPasses: 1, wrap: true, opensAfter: 3840 }),
+    ];
+    const shown = piecesAfter(line, wrapped, 1000, 1);
+    const cut = loopCut(line, wrapped, shown, undefined, undefined, 1, 1000);
+    expect(cut).toMatchObject({ index: 0, tick: 3600 });
+    expect(cut?.time).toBeCloseTo(1.875, 9);
+    // The same change 0.9 s later is inside the lead: the wrap stands.
+    expect(
+      loopCut(
+        line,
+        wrapped,
+        piecesAfter(line, wrapped, 1000, 1.9),
+        undefined,
+        undefined,
+        1.9,
+        1000,
+      ),
+    ).toBeUndefined();
   });
 });
