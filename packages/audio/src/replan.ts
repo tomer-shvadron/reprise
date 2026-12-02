@@ -120,16 +120,27 @@ export function paceCut(
  * beat out by its due tick. Undefined when none does.
  */
 export function graceStart(timeline: Timeline, tick: number): number | undefined {
-  let earliest: number | undefined;
+  return graceBeats(timeline, tick)?.start;
+}
+
+/** Where the beats `graceStart` finds start (`start`) and where the last of them ends (`end`). */
+export function graceBeats(
+  timeline: Timeline,
+  tick: number,
+): { start: number; end: number } | undefined {
+  let found: { start: number; end: number } | undefined;
   const from = Math.max(0, tick - MAX_GRACE_LEAD);
   for (const onset of notesInRange(timeline, from, tick, {
     runStartTick: 0,
     limitTick: Number.POSITIVE_INFINITY,
   })) {
     if (onset.tick < tick - EPSILON || onset.dueTick >= tick - EPSILON) continue;
-    earliest = Math.min(earliest ?? onset.dueTick, onset.dueTick);
+    found = {
+      start: Math.min(found?.start ?? onset.dueTick, onset.dueTick),
+      end: Math.max(found?.end ?? 0, onset.tick + onset.durationTicks),
+    };
   }
-  return earliest;
+  return found;
 }
 
 /**
@@ -161,6 +172,63 @@ function loopEndCut(
     Math.max(tick, segments[found]?.anchor.tick ?? 0),
   );
   return cut.time >= d0 ? cut : undefined;
+}
+
+/** A loop change held back until the run reaches `at`: a wrap of the old loop, or a tick. */
+export interface DeferredLoop {
+  loop: TickRange | undefined;
+  at: 'wrap' | number;
+}
+
+export type WindowChange = { cut: Cut } | { defer: DeferredLoop };
+
+/**
+ * A loop change that arrives after the cursor has passed the grace start of the beats at a loop
+ * end, but before the run reaches the end: the old plan has already decided those beats (kept
+ * them out at the old end, or handed them out past the new end), so the change cuts back to the
+ * grace start. When that is earlier than `d0` the grace cannot be taken back, and the change waits
+ * instead: for the crossing of the old end, or until the run is past the beats' slot, so nothing
+ * of the beat is lost or sounds on top of a wrap. Undefined when no such beat is involved.
+ */
+export function windowChange(
+  timeline: Timeline,
+  segments: readonly Segment[],
+  oldLoop: TickRange | undefined,
+  newLoop: TickRange | undefined,
+  cursorTick: number,
+  d0: number,
+): WindowChange | undefined {
+  const active = (range: TickRange | undefined) =>
+    range && range.endTick - range.startTick > EPSILON ? range : undefined;
+  const before = active(oldLoop);
+  const after = active(newLoop);
+  if (before && after && Math.abs(before.endTick - after.endTick) < EPSILON) return undefined;
+  let end: number;
+  let wrap: boolean;
+  if (
+    before &&
+    cursorTick < before.endTick - EPSILON &&
+    (!after || after.endTick > before.endTick)
+  ) {
+    // Cleared or lengthened: the old limit kept the beat out, and the cursor is past its due tick.
+    end = before.endTick;
+    wrap = true;
+  } else if (
+    after &&
+    cursorTick < after.endTick - EPSILON &&
+    (!before || before.endTick > after.endTick)
+  ) {
+    // Set or shortened: the old plan handed the beat out, and it would sound on top of the wrap.
+    end = after.endTick;
+    wrap = false;
+  } else {
+    return undefined;
+  }
+  const beats = graceBeats(timeline, end);
+  if (!beats || cursorTick <= beats.start + EPSILON) return undefined;
+  const cut = loopEndCut(timeline, segments, segments.length - 1, end, d0);
+  if (cut) return { cut };
+  return { defer: { loop: newLoop, at: wrap ? 'wrap' : beats.end } };
 }
 
 /**

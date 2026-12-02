@@ -897,6 +897,198 @@ describe('a graced beat at a loop end (#547)', () => {
   });
 });
 
+describe('a graced beat when the change comes before the crossing is out (#547)', () => {
+  /** `count` 16th graces: a lead of `count` times 0.125 s at 120 BPM (4: a quarter). */
+  const graces = (count: number) =>
+    Array.from({ length: count }, () => ({
+      duration: 16 as const,
+      before: true,
+      notes: [note(1, 3)],
+    }));
+  /** Bar 2's downbeat (tick 3840, 2.1 s) has `count` grace notes before it. */
+  const graced = (count: number): Score =>
+    sixteenths(4, (index) => (index === 16 ? { grace: graces(count) } : {}));
+  const barRange = (song: Score, first: number, last: number) => {
+    const start = song.masterBars[first];
+    const end = song.masterBars[last];
+    if (!start || !end) throw new Error('no bar');
+    return { startBar: start.id, endBar: end.id };
+  };
+  const beatOf = (sink: RecordingSink) =>
+    sink.heard().notes.filter((n) => n.masterBarIndex === 1 && n.beatIndex === 0);
+  const noDoubles = (sink: RecordingSink) => {
+    const whens = sink.heard().notes.map((n) => n.when.toFixed(6));
+    expect(new Set(whens).size).toBe(whens.length);
+  };
+
+  async function change(
+    count: number,
+    loop: [number, number] | undefined,
+    at: number,
+    to: (song: Score) => ReturnType<typeof barRange> | undefined,
+  ) {
+    const song = graced(count);
+    const r = rig(song, 20);
+    if (loop) r.transport.setLoop(barRange(song, loop[0], loop[1]));
+    r.transport.play();
+    await drive(r.context, {
+      tickers: [r.scheduler],
+      actions: [
+        {
+          at,
+          run: () => {
+            r.transport.setLoop(to(song));
+          },
+        },
+      ],
+    });
+    return r;
+  }
+
+  // At 1.55 s the cursor is at about 2.05 s: past the beat's due tick (1.975 s) but short of the
+  // wrap at 2.1 s. The old plan has already decided the beat.
+  it('is played once when the loop is cleared with the cursor past its due tick', async () => {
+    const r = await change(1, [0, 0], 1.55, () => undefined);
+    expect(beatOf(r.sink)).toHaveLength(1);
+    expect(beatOf(r.sink)[0]?.when).toBeCloseTo(LATENCY + BAR, 6);
+    expect(r.sink.heard().notes).toHaveLength(NOTES);
+    noDoubles(r.sink);
+  });
+
+  it('is played once when the loop is lengthened with the cursor past its due tick', async () => {
+    const r = await change(1, [0, 0], 1.55, (song) => barRange(song, 0, 1));
+    const first = beatOf(r.sink).filter((n) => n.when < LATENCY + 3 * BAR - 1e-6);
+    expect(first).toHaveLength(1);
+    expect(first[0]?.when).toBeCloseTo(LATENCY + BAR, 6);
+    noDoubles(r.sink);
+  });
+
+  it('is not played when a loop ending before it is set with the cursor past its due tick', async () => {
+    const r = await change(1, undefined, 1.55, (song) => barRange(song, 0, 0));
+    expect(beatOf(r.sink)).toHaveLength(0);
+    const at = r.sink.heard().notes.filter((n) => Math.abs(n.when - (LATENCY + BAR)) < 1e-6);
+    expect(at.map((n) => n.masterBarIndex)).toEqual([0]);
+    noDoubles(r.sink);
+  });
+
+  // A quarter-long grace (0.5 s) at 1.56 s: its due tick is 1.6 s, inside the 50 ms margin, so it
+  // cannot be taken back. The change waits, and nothing is lost or sounds twice.
+  it('waits for the crossing when a long grace is too late to take back: cleared', async () => {
+    const r = await change(4, [0, 0], 1.56, () => undefined);
+    expect(r.sink.cuts.filter((entry) => entry.kind === 'replan')).toHaveLength(0);
+    // The handed-out wrap stands: bar 1 plays once more from 2.1 s, then the beat, a pass later.
+    const second = r.sink.heard().notes.filter((n) => Math.abs(n.when - (LATENCY + BAR)) < 1e-6);
+    expect(second.map((n) => n.masterBarIndex)).toEqual([0]);
+    expect(beatOf(r.sink)).toHaveLength(1);
+    expect(beatOf(r.sink)[0]?.when).toBeCloseTo(LATENCY + 2 * BAR, 6);
+    noDoubles(r.sink);
+  });
+
+  it('waits for the crossing when a long grace is too late to take back: lengthened', async () => {
+    const r = await change(4, [0, 0], 1.56, (song) => barRange(song, 0, 1));
+    expect(r.sink.cuts.filter((entry) => entry.kind === 'replan')).toHaveLength(0);
+    const first = beatOf(r.sink).filter((n) => n.when < LATENCY + 3 * BAR - 1e-6);
+    expect(first).toHaveLength(1);
+    expect(first[0]?.when).toBeCloseTo(LATENCY + 2 * BAR, 6);
+    noDoubles(r.sink);
+  });
+
+  it('waits past the beat when a long grace is too late to take back: a loop set before it', async () => {
+    const r = await change(4, undefined, 1.56, (song) => barRange(song, 0, 0));
+    expect(r.sink.cuts.filter((entry) => entry.kind === 'replan')).toHaveLength(0);
+    // The beat, already out, sounds once at 2.1 s; the loop applies once its slot is over and
+    // playback jumps back then (2.225 s), not on top of the beat.
+    expect(beatOf(r.sink)).toHaveLength(1);
+    expect(beatOf(r.sink)[0]?.when).toBeCloseTo(LATENCY + BAR, 6);
+    const later = r.sink.heard().notes.filter((n) => n.when > LATENCY + BAR + 0.2);
+    expect(later[0]?.masterBarIndex).toBe(0);
+    noDoubles(r.sink);
+  });
+});
+
+describe('a jump back waits while a grace is sounding (#547)', () => {
+  /** 3 bars of quarters at 120 BPM; bar 2's beats in `graced` have `count` 16th graces. */
+  function quarters(graced: readonly number[], count: number): Score {
+    let builder = score().tempo(120).track('guitar');
+    for (let bar = 0; bar < 3; bar++) {
+      builder = builder.bar();
+      for (let beat = 0; beat < 4; beat++) {
+        const options =
+          bar === 1 && graced.includes(beat)
+            ? {
+                grace: Array.from({ length: count }, () => ({
+                  duration: 16 as const,
+                  before: true,
+                  notes: [note(1, 3)],
+                })),
+              }
+            : {};
+        builder = builder.beat('4', [note(1, bar)], options);
+      }
+    }
+    return builder.build();
+  }
+
+  async function shorten(song: Score, at: number, replan: boolean) {
+    const first = song.masterBars[0];
+    const second = song.masterBars[1];
+    if (!first || !second) throw new Error('no bars');
+    const r = rig(song, 14, { replan });
+    r.transport.setLoop({ startBar: first.id, endBar: second.id });
+    r.transport.play();
+    await drive(r.context, {
+      tickers: [r.scheduler],
+      actions: [
+        {
+          at,
+          run: () => {
+            r.transport.setLoop({ startBar: first.id, endBar: first.id });
+          },
+        },
+      ],
+    });
+    return r;
+  }
+
+  const rows = (r: Rig) =>
+    byWhen(r.sink.heard().notes)
+      .filter((n) => n.when < 6)
+      .map((n) => [n.when, n.masterBarIndex, n.beatIndex]);
+
+  it('does not cut through a graced beat: the beat plays once and the jump comes at the cursor', async () => {
+    // Bar 2's second beat (2.6 s) has a 16th grace; the loop is shortened to bar 1 at 2.45 s,
+    // inside the lead, with its end long behind the playhead.
+    const song = quarters([1], 1);
+    const r = await shorten(song, 2.45, true);
+    expect(r.sink.cuts.filter((entry) => entry.kind === 'replan')).toHaveLength(0);
+    const beat = r.sink.heard().notes.filter((n) => n.masterBarIndex === 1 && n.beatIndex === 1);
+    expect(beat[0]?.when).toBeCloseTo(LATENCY + BAR + 0.5, 6);
+    expect(beat.filter((n) => n.when < 3)).toHaveLength(1);
+    // The same as without a re-plan: bar 1 again from the cursor.
+    expect(rows(r)).toEqual(rows(await shorten(song, 2.45, false)));
+    const jump = byWhen(r.sink.heard().notes).find((n) => n.when > 2.9 && n.masterBarIndex === 0);
+    expect(jump?.when).toBeLessThan(2.45 + 0.5 + 0.1);
+  });
+
+  it('jumps back at the cut when the change is outside the lead', async () => {
+    const r = await shorten(quarters([1], 1), 2.2, true);
+    const cut = r.sink.cuts.find((entry) => entry.kind === 'replan');
+    expect(cut?.when).toBeCloseTo(2.25, 1);
+  });
+
+  it('a run of graced beats still jumps within one look-ahead', async () => {
+    // Every beat of bar 2 has a quarter-long grace, so every cut tick sits inside one.
+    const song = quarters([0, 1, 2, 3], 4);
+    const r = await shorten(song, 2.45, true);
+    expect(r.sink.cuts.filter((entry) => entry.kind === 'replan')).toHaveLength(0);
+    const jump = byWhen(r.sink.heard().notes).find((n) => n.when > 2.9 && n.masterBarIndex === 0);
+    expect(jump?.when).toBeLessThanOrEqual(2.45 + 0.5 + 0.1);
+    expect(rows(r)).toEqual(rows(await shorten(song, 2.45, false)));
+    const whens = r.sink.heard().notes.map((n) => n.when.toFixed(6));
+    expect(new Set(whens).size).toBe(whens.length);
+  });
+});
+
 describe('a loop whose first beat has a grace note, re-planned at its wrap (#547)', () => {
   const firstGraced = (): Score =>
     sixteenths(2, (index) =>

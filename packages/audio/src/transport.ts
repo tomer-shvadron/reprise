@@ -10,6 +10,7 @@ import {
   retime,
   startRun,
   tickAtTime,
+  timeAtTick,
   wahEventOf,
   withLoop,
 } from './scheduler';
@@ -22,8 +23,9 @@ import {
   paceCut,
   piecesAfter,
   samePace,
+  windowChange,
 } from './replan';
-import type { Cut } from './replan';
+import type { Cut, DeferredLoop } from './replan';
 import { PREVIEW_LET_RING_SECONDS, PREVIEW_MIN_SECONDS } from './sink';
 import type { InstrumentSink, MetronomeSink } from './sink';
 import { SCHEDULER_LOOKAHEAD, frameTicker, workerTicker } from './ticker';
@@ -175,6 +177,8 @@ export function createTransport(options: TransportOptions): Transport {
   let metronomeOn = false;
   /** A loop change since the last re-plan: the next `loop` event counts from the cut's pass. */
   let loopRearm = false;
+  /** A loop change waiting for the crossing of the old loop's end, or for a tick (`windowChange`). */
+  let pendingLoop: DeferredLoop | undefined;
   const replanOn = (options.replan ?? true) && typeof sink.cancelFrom === 'function';
   let cancelScheduler: (() => void) | undefined;
   let cancelFrames: (() => void) | undefined;
@@ -250,6 +254,7 @@ export function createTransport(options: TransportOptions): Transport {
     segments = [];
     replanPending = false;
     loopRearm = false;
+    pendingLoop = undefined;
   }
 
   function finish(): void {
@@ -277,9 +282,15 @@ export function createTransport(options: TransportOptions): Transport {
     if (!run || !timeline) return;
     const now = context.currentTime;
     for (;;) {
+      // A change waiting for a tick stops the window there, so it applies at that tick.
+      const waitingFor = typeof pendingLoop?.at === 'number' ? pendingLoop.at : undefined;
+      const stopAt =
+        waitingFor !== undefined && run.cursorTick < waitingFor
+          ? timeAtTick(timeline, run.anchor, waitingFor)
+          : undefined;
       const result = advance(timeline, run, {
         now,
-        horizon: now + lookahead,
+        horizon: stopAt === undefined ? now + lookahead : Math.min(now + lookahead, stopAt),
         metronome: metronomeOn,
       });
       run = result.run;
@@ -308,7 +319,14 @@ export function createTransport(options: TransportOptions): Transport {
       for (const note of result.notes) {
         sink.noteOn(noteEventOf(note));
       }
-      if (!result.loop) break;
+      if (!result.loop) {
+        if (pendingLoop && waitingFor !== undefined && run.cursorTick >= waitingFor - 1e-6) {
+          run = withLoop(run, pendingLoop.loop);
+          pendingLoop = undefined;
+          continue;
+        }
+        break;
+      }
       options.onWrap?.(result.loop.when);
       if (result.loop.pass > emittedPass) {
         emittedPass = result.loop.pass;
@@ -318,6 +336,11 @@ export function createTransport(options: TransportOptions): Transport {
         } finally {
           inLoopHandler = false;
         }
+      }
+      if (pendingLoop?.at === 'wrap') {
+        // The old loop's crossing is out; the new loop applies from the pass after it.
+        run = withLoop(run, pendingLoop.loop);
+        pendingLoop = undefined;
       }
       if (!isRunning()) return;
     }
@@ -361,7 +384,8 @@ export function createTransport(options: TransportOptions): Transport {
     replanPending = false;
     const d0 = now + REPLAN_MARGIN;
     const pieces = piecesAfter(timeline, segments, run.cursorTick, d0);
-    const loopChange = loopCut(
+    pendingLoop = undefined;
+    let loopChange = loopCut(
       timeline,
       segments,
       pieces,
@@ -370,6 +394,13 @@ export function createTransport(options: TransportOptions): Transport {
       d0,
       run.cursorTick,
     );
+    // The cursor may have passed the grace start of a graced beat at a loop end: cut back to it, or
+    // hold the change until the old plan's crossing (or the beat) is out.
+    const windowed = loopChange
+      ? undefined
+      : windowChange(timeline, segments, run.loop, loop, run.cursorTick, d0);
+    if (windowed && 'cut' in windowed) loopChange = windowed.cut;
+    const deferred = windowed && 'defer' in windowed ? windowed.defer : undefined;
     const paceChange = paceCut(timeline, segments, pieces, pace);
     // On a tie the loop's cut wins: it rewinds to the old loop end, not to the wrap's first tick.
     const cut: Cut | undefined =
@@ -382,7 +413,8 @@ export function createTransport(options: TransportOptions): Transport {
     loopRearm = false;
     if (!cut) {
       if (!samePace(run.anchor.pace, pace)) retimeAtCursor();
-      run = withLoop(run, loop);
+      if (deferred) pendingLoop = deferred;
+      else run = withLoop(run, loop);
       if (rearm) emittedPass = run.loopPasses;
       refill();
       return;
@@ -411,10 +443,11 @@ export function createTransport(options: TransportOptions): Transport {
       cursorTick: cut.tick,
       runStartTick: segment.runStartTick,
       loopPasses: segment.loopPasses,
-      loop,
+      loop: deferred ? run.loop : loop,
       finished: false,
       endTime: undefined,
     };
+    pendingLoop = deferred;
     if (rearm) emittedPass = segment.loopPasses;
     // The cancel took back the baseline reset at a wrap this cut starts at; no re-crossing puts it.
     if (wrap) options.onWrap?.(cut.time);
@@ -450,6 +483,7 @@ export function createTransport(options: TransportOptions): Transport {
     emittedPass = 0;
     replanPending = false;
     loopRearm = false;
+    pendingLoop = undefined;
     runStart = run.anchor.time;
     cancelScheduler ??= schedulerTicker(pump);
     cancelFrames ??= frames(frame);
@@ -593,6 +627,7 @@ export function createTransport(options: TransportOptions): Transport {
 
     setLoop(range) {
       const before = loop;
+      pendingLoop = undefined;
       loopBars = range;
       if (!range) loop = undefined;
       else if (timeline) loop = loopRange(timeline, range, currentTick());

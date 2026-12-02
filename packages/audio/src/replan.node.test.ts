@@ -10,6 +10,7 @@ import {
   paceCut,
   piecesAfter,
   samePace,
+  windowChange,
 } from './replan';
 import { timeAtTick } from './scheduler';
 import type { Pace, Segment } from './scheduler';
@@ -217,5 +218,50 @@ describe('a graced beat at a loop end', () => {
         1000,
       ),
     ).toBeUndefined();
+  });
+
+  it('pins the boundary of the too-late rule at the cut time', () => {
+    const wrapped = [
+      segment(0, 0, fast, { runStartTick: 0 }),
+      segment(2, 0, fast, { loopPasses: 1, wrap: true, opensAfter: 3840 }),
+    ];
+    const at = (d0: number) =>
+      loopCut(line, wrapped, piecesAfter(line, wrapped, 1000, d0), undefined, undefined, d0, 1000);
+    expect(at(1.875)?.time).toBeCloseTo(1.875, 9);
+    expect(at(1.875 + 1e-6)).toBeUndefined();
+  });
+
+  describe('a change with the cursor past the grace start and short of the end', () => {
+    const range = { startTick: 0, endTick: 3840 };
+    const here = [segment(0, 0, fast)];
+    // The cursor at tick 3700 (1.927 s): past the grace start at 3600 (1.875 s), short of 3840.
+    const decide = (
+      before: typeof range | undefined,
+      after: typeof range | undefined,
+      d0: number,
+    ) => windowChange(line, here, before, after, 3700, d0);
+
+    it('cuts at the grace start when a cleared, lengthened or newly set loop can still take it back', () => {
+      for (const [before, after] of [
+        [range, undefined],
+        [range, { startTick: 0, endTick: 7680 }],
+        [undefined, range],
+      ] as const) {
+        const change = decide(before, after, 1.5);
+        expect(change).toMatchObject({ cut: { index: 0, tick: 3600 } });
+      }
+    });
+
+    it('waits when that is closer than the margin: for the wrap, or past the beat', () => {
+      expect(decide(range, undefined, 1.9)).toEqual({ defer: { loop: undefined, at: 'wrap' } });
+      // The beat (a quarter) ends at tick 3840 + 960.
+      expect(decide(undefined, range, 1.9)).toEqual({ defer: { loop: range, at: 4800 } });
+    });
+
+    it('decides nothing for the same end, before the grace start, or at the end', () => {
+      expect(decide(range, { startTick: 960, endTick: 3840 }, 1.5)).toBeUndefined();
+      expect(windowChange(line, here, range, undefined, 3500, 1.5)).toBeUndefined();
+      expect(windowChange(line, here, range, undefined, 3840, 1.5)).toBeUndefined();
+    });
   });
 });
