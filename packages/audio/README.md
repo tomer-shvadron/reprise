@@ -270,22 +270,23 @@ across a wrap does not lose the next pass's. The `loop` event fires once per pas
 re-plan crosses the wrap a second time (a loop change re-arms it). `replan` (default true) is the
 switch described above.
 
-| Method                          | Behaviour                                                                                                                                                                                 |
-| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `load(score)`                   | Builds the timeline. The first load is `stopped` at tick 0; a load over a loaded timeline keeps the position and the state by the placement rule below, and the loop if its bars survive. |
-| `unload()`                      | Cuts if running, drops the timeline and the loop, `stopped` at tick 0. `seek` throws until the next `load`.                                                                               |
-| `play(fromTick?)`               | Starts from `fromTick`, the paused tick, or the start. A tick outside the loop starts at the loop start. Counts in when count-in is on. Resumes a suspended `AudioContext`.               |
-| `pause()`                       | Keeps the current tick, cuts every scheduled note and click.                                                                                                                              |
-| `stop()`                        | Cuts everything, returns to the loop start or the song start.                                                                                                                             |
-| `seek(tick)`                    | While playing: cuts, restarts from `tick` after `startLatency`, no count-in. Otherwise moves the resume point. Past the loop end, playback restarts at the loop start.                    |
-| `setTempo('percent', p)`        | Scales the whole tempo map: 50 plays at half speed. Heard within 50 ms (a re-plan); inside a `loop` handler it applies at the wrap.                                                       |
-| `setTempo('bpm', b)`            | Fixed tempo: every tick plays at `b` BPM, ignoring the tempo map's marks and ramps, the count-in included. Re-plans like `percent`.                                                       |
-| `setLoop({ startBar, endBar })` | Master-bar ids, inclusive. In playback order the occurrence holding the playhead wins, then the next one, then the first. `undefined` clears the loop. Re-plans within 50 ms.             |
-| `setCountIn(on)`                | One bar of clicks before the first beat (see below).                                                                                                                                      |
-| `setMetronome(on, volume)`      | A click per beat of the time signature, accented on the downbeat; `volume` 0 to 1 is the metronome's level only. Turning it on adds the clicks of the handed-out window from 50 ms on.    |
-| `setCountInVolume(volume)`      | 0 to 1 (`RangeError` outside); the level of the count-in clicks, which go to their own click synth (`countIn` option, a second `ClickSynth` by default), 0.7 until set.                   |
-| `on(event, handler)`            | `position`, `state`, `loop`; returns an unsubscribe.                                                                                                                                      |
-| `dispose()`                     | Cuts everything, stops the timers, drops handlers, disposes the sinks.                                                                                                                    |
+| Method                          | Behaviour                                                                                                                                                                                                                              |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `load(score)`                   | Builds the timeline. The first load is `stopped` at tick 0; a load over a loaded timeline keeps the position and the state by the placement rule below, and the loop if its bars survive.                                              |
+| `unload()`                      | Cuts if running, drops the timeline and the loop, `stopped` at tick 0. `seek` throws until the next `load`.                                                                                                                            |
+| `play(fromTick?)`               | Starts from `fromTick`, the paused tick, or the start. A tick outside the loop starts at the loop start. Counts in when count-in is on. Resumes a suspended `AudioContext`.                                                            |
+| `pause()`                       | Keeps the current tick, cuts every scheduled note and click.                                                                                                                                                                           |
+| `stop()`                        | Cuts everything, returns to the loop start or the song start.                                                                                                                                                                          |
+| `seek(tick)`                    | While playing: cuts, restarts from `tick` after `startLatency`, no count-in. Otherwise moves the resume point. Past the loop end, playback restarts at the loop start.                                                                 |
+| `setTempo('percent', p)`        | Scales the whole tempo map: 50 plays at half speed. Heard within 50 ms (a re-plan); inside a `loop` handler it applies at the wrap.                                                                                                    |
+| `setTempo('bpm', b)`            | Fixed tempo: every tick plays at `b` BPM, ignoring the tempo map's marks and ramps, the count-in included. Re-plans like `percent`.                                                                                                    |
+| `setLoop({ startBar, endBar })` | Master-bar ids, inclusive. In playback order the occurrence holding the playhead wins, then the next one, then the first. `undefined` clears the loop. Re-plans within 50 ms.                                                          |
+| `setCountIn(on)`                | One bar of clicks before the first beat (see below).                                                                                                                                                                                   |
+| `setMetronome(on, volume)`      | A click per beat of the time signature, accented on the downbeat; `volume` 0 to 1 is the metronome's level only. Turning it on adds the clicks of the handed-out window from 50 ms on.                                                 |
+| `mixPlan()`                     | The mixer changes around the playhead: those before it (settled) and those handed out after it, a wrap's replay included; `undefined` with nothing running or with `replan: false` (#547, part B2). The engine reads it after an edit. |
+| `setCountInVolume(volume)`      | 0 to 1 (`RangeError` outside); the level of the count-in clicks, which go to their own click synth (`countIn` option, a second `ClickSynth` by default), 0.7 until set.                                                                |
+| `on(event, handler)`            | `position`, `state`, `loop`; returns an unsubscribe.                                                                                                                                                                                   |
+| `dispose()`                     | Cuts everything, stops the timers, drops handlers, disposes the sinks.                                                                                                                                                                 |
 
 Ticks given to `play` and `seek` are **playback ticks** (`PlaybackPosition.playbackTick`), which
 count every pass of a repeat; a written-order tick from `tickOf` is the same thing in a score
@@ -640,6 +641,9 @@ sampler.setInstrument(trackId, instrument, at); // a program change: notes from 
 sampler.instrumentAt(trackId, when); // the instrument a note starting at `when` plays
 sampler.setTrack(trackId, { volume, pan, mute, solo }); // AudioEngine.setTrack, 0..127 units
 sampler.setTrack(trackId, { volume }, { at, ramp }); // a scheduled mixer change: at `at`, gliding over `ramp` s
+const reset = sampler.setEffects(trackId, spec, { reverb, chorus }); // the parts the file drives whose lane it put at a starting level
+sampler.cancelChannelSends(trackId, { reverb: true }, when); // drops only the named send lanes' pending changes after `when`
+sampler.cancelTrackParams(trackId, { volume: true }, when); // drops only the volume or pan changes scheduled after `when`
 const voice = sampler.noteOn(trackId, {
   key,
   velocity,
@@ -934,10 +938,15 @@ once (as a seek gives), and a chorus stage brought back within its own 20 ms fad
 with a fresh lane, so the restore lands on the fading lane and is lost. With `replan: false` there
 is no plan and the gap stays: the part sits at the track's starting level until the next run
 start, seek or loop wrap. A move of ownership sets the level again, so a change that had already
-landed does not stay on a part the file left. A channel volume or pan edit likewise keeps a beat's
-volume or pan change in effect: each of the two moves only when the edit moved it and the file has
-not changed it before the playhead (the strip keeps what the beats give, a ramp under way runs
-on); a pan edit never moves the volume, nor the reverse.
+landed does not stay on a part the file left. A channel volume or pan edit (a fader's commit, an undo, a redo) sets
+the parameter it moved to the edited value now, whether or not the file changed it before the
+playhead; it stays until the file's next change of it, or a wrap or seek replays the file's values.
+The parameter the edit did not move is never touched: a pan edit never moves the volume, nor the
+reverse (with `replan: false` and when stopped too). With re-planning on, what is handed out ahead
+for the edited parameter is cancelled and issued again from the new channel value (`restoreMix`: a
+wrap's baseline reset, a ramp's start level, the file's own changes at their times); with
+`replan: false` there is no plan, so a wrap's reset handed out before the edit still lands at the
+old channel level, and a ramp ahead still starts from the old one.
 
 **Level step.** A voice is mono and the chorus stage's head is stereo, and a `StereoPannerNode`
 pans mono at about -3 dB per side where stereo input passes through at centre. A strip through
