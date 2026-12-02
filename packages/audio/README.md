@@ -459,7 +459,7 @@ assignments by track); it is not part of the contract.
   re-plans from 50 ms ahead instead (from the wrap, if the pace there differs); with `fromWrap` it
   cuts at the last handed-out wrap, so the trainer's take-back is not audible whatever the step goes
   back to (a press under 50 ms before the wrap re-plans 50 ms into the next pass). `fromWrap` skips
-  the 100 ms throttle (one call per press) and is decided at call time: nothing is stored.
+  the 100 ms throttle (one call per press) and is decided at call time: nothing is stored. It clears a pending trailing re-plan (a plain tempo still waiting on the throttle is then not applied to the stretch before the wrap); the speed trainer cannot reach this, since a user tempo change holds it.
 
 ## Decisions
 
