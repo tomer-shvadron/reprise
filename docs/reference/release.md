@@ -28,21 +28,33 @@ The version comes from the tag through `scripts/release/version.ts`, which accep
 
 ## Cutting a release
 
-1. On the exact commit to be tagged, run the workflow by hand and wait for both `package` jobs to be green: `gh workflow run release.yml --ref main`, then `gh run watch`. Check `git rev-parse origin/main` is that commit. The PR runs are path-filtered and may be weeks old.
-2. Tag that commit and push the tag. Never move or reuse a tag.
+A release goes from a hand run on the exact commit, through the owner trying the installers, to the final tag. A candidate tag (`v1.0.0-rc.1`) is optional: use it when other people will test the build before the final version. The owner skipped it for v1.0.0 (2026-12-02): a solo project with one user has nobody for it to protect, and a problem found after the tag becomes `v1.0.1`.
+
+1. On the exact commit to be tagged, run the workflow by hand and wait for both `package` jobs to be green: `gh workflow run release.yml --ref main`, then `gh run watch`. Check `git rev-parse origin/main` is that commit. The PR runs are path-filtered and may be weeks old. A hand run is not a tag run, so it reports version `0.0.0-ci.<run>` (About shows it, and the installer names carry it) and creates no release.
+2. The owner tries the build from that run (the checklist below). Download the macOS installer from the run's `installers-<target>` artifact in a browser, so macOS quarantines it as it would a release download. Anything merged after this commit must not touch the app (docs and bench thresholds only), or step 1 runs again.
+3. Tag the final version on that commit and push the tag. Never move or reuse a tag.
 
    ```sh
-   git tag v1.0.0-rc.1 origin/main && git push origin v1.0.0-rc.1
+   git tag v1.0.0 origin/main && git push origin v1.0.0
    ```
 
-3. Wait for the run, then open the draft (`gh release view v1.0.0-rc.1`): three installers (the arm64 `.dmg` and `.zip`, the Windows setup), `SHA256SUMS.txt`, the install notes and the generated notes.
-4. Try it (the owner's checklist below). If something is wrong, fix it on `main` and tag the next candidate (`rc.2`). A failed draft can be deleted with `gh release delete v1.0.0-rc.1 --cleanup-tag`.
-5. If the tag's run fails or is re-run after the draft exists, the `gate` job stops it ("a release for the tag already exists"). Delete the draft and re-run the failed run: `gh release delete v1.0.0-rc.1` (without `--cleanup-tag`, which would delete the tag the run needs), then "Re-run all jobs". A run that failed before the `release` job needs no deletion.
-6. For the final version, tag `v1.0.0` the same way, then the owner publishes the draft by hand: `gh release edit v1.0.0 --draft=false --latest`.
+4. Wait for the run, then open the draft (`gh release view v1.0.0`): three installers (the arm64 `.dmg` and `.zip`, the Windows setup), `SHA256SUMS.txt`, the install notes and the generated notes.
+5. The owner publishes the draft by hand: `gh release edit v1.0.0 --draft=false --latest`.
+6. If the tag's run fails or is re-run after the draft exists, the `gate` job stops it ("a release for the tag already exists"). Delete the draft and re-run the failed run: `gh release delete v1.0.0` (without `--cleanup-tag`, which would delete the tag the run needs), then "Re-run all jobs". A run that failed before the `release` job needs no deletion. A draft that is wrong for good can be deleted with `gh release delete v1.0.0 --cleanup-tag`, and the fix is the next patch version.
 
-## Owner's checklist on a release candidate
+### With a candidate tag
 
-CI cannot do these.
+For a release that others will try first, tag a candidate after step 1 instead of trying the hand run's build:
+
+```sh
+git tag v1.0.0-rc.1 origin/main && git push origin v1.0.0-rc.1
+```
+
+The tag run builds the same installers and makes a draft marked prerelease, so it never becomes "Latest". Try it with the checklist below. If something is wrong, fix it on `main` and tag the next candidate (`rc.2`); delete a failed draft with `gh release delete v1.0.0-rc.1 --cleanup-tag`. The recovery in step 6 applies to a candidate tag too. For the final version, run step 1 again if `main` moved, then tag `v1.0.0` as in step 3.
+
+## Owner's checklist on a build tried before the tag
+
+CI cannot do these. Run them on the build from the hand run, or on a candidate's installers.
 
 1. Download the macOS dmg in a browser, so it is quarantined, and drag the app to Applications. Launch it: on macOS 15 and later the route is System Settings → Privacy & Security → Open Anyway, as the notes say. It must not say "damaged".
 2. About Reprise shows the version. The icon looks right in the dmg, the Dock, Finder and ⌘-Tab.
