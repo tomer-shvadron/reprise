@@ -6,13 +6,13 @@ Reprise opens Guitar Pro files (gp3, gp4, gp5, gpx, gp), renders them as tab wit
 
 Status: **v1.** The player, the library, the speed trainer, tuner and metronome, the editor and the sound packs are built, and the installers are on the [Releases page](https://github.com/tomer-shvadron/reprise/releases). What is in and what is deferred is in [Scope for v1](docs/specs/scope-v1.md); candidates for what comes next are in [phase-6-after-v1.md](docs/plans/phase-6-after-v1.md).
 
-![The player in the dark theme: a score in tab and standard notation with chord diagrams, the track list, the transport bar and the fretboard](docs/assets/readme/player-dark.png)
+![The player in the dark theme: a score in tab and standard notation with chord diagrams, the track list and the transport bar; the fretboard dock below is collapsed](docs/assets/readme/player-dark.png)
 
 ![The same score in the light theme](docs/assets/readme/player-light.png)
 
 ![The editor: the note cursor on a tab, with the toolbar for the note's duration and effects](docs/assets/readme/editor-dark.png)
 
-![The mixer: seven tracks with volume, pan, sound and effects per track, and the master volume](docs/assets/readme/mixer-dark.png)
+![The mixer: the track list with seven tracks, and the panel's first three strips with instrument, sound, effects, volume and pan, above the master volume](docs/assets/readme/mixer-dark.png)
 
 ## Install
 
